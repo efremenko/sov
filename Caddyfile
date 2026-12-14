@@ -1,0 +1,39 @@
+# Caddy: автоматический HTTPS с бесплатным сертификатом Let's Encrypt.
+#
+# Домен берётся из переменной окружения APP_DOMAIN (задаётся в .env).
+# www.<домен> постоянно редиректит на основной домен.
+# Все запросы проксируются на сервис `app` (внутренний порт Express — 3000).
+#
+# Базовая авторизация демо-стенда необязательна: она включается только
+# если заданы DEMO_BASIC_AUTH_USER и DEMO_BASIC_AUTH_HASH. Если они пусты —
+# сайт полностью открыт.
+#
+# Открытые маршруты (доступны без пароля при включённой авторизации):
+#   - /buffer-task*                              — страница логиста по magic link;
+#   - /api/public/*                              — публичное API страницы логиста;
+#   - /api/integrations/buffer-audit/callback    — callback ИИ-агента (n8n);
+#   - статика (.js/.css/.svg/.png/.jpg/.ico/.woff2).
+#
+# ВАЖНО: `basic_auth` при пустых учётных данных блокирует весь сайт (401),
+# поэтому он навешивается на matcher @protected, который срабатывает только
+# когда DEMO_BASIC_AUTH_HASH непустой.
+
+www.{$APP_DOMAIN} {
+	redir https://{$APP_DOMAIN}{uri} permanent
+}
+
+{$APP_DOMAIN} {
+	encode gzip
+
+	# Всё, кроме открытых маршрутов и статики, и только при заданном пароле.
+	@protected {
+		not path /buffer-task* /api/public/* /api/integrations/buffer-audit/callback
+		not path_regexp static \.(js|css|svg|png|jpg|ico|woff2)$
+		expression `{env.DEMO_BASIC_AUTH_HASH} != ""`
+	}
+	basic_auth @protected {
+		{$DEMO_BASIC_AUTH_USER} {$DEMO_BASIC_AUTH_HASH}
+	}
+
+	reverse_proxy app:3000
+}

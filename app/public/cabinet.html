@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Личный кабинет сотрудника магазина «Сделай сам»">
+  <title>СОВ · Личный кабинет</title>
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="cabinet.css">
+  <link rel="stylesheet" href="drawer.css">
+</head>
+<body class="cabinet-body">
+  <div id="loading" class="loading-bar" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="assets/logo.png" alt="Сделай сам">
+      <div class="brand-text">
+        <span class="eyebrow">Логистика</span>
+        <h1>Личный кабинет</h1>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="topbar-meta" aria-label="Критерии отбора">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Мёртвый сток</span>
+        <span class="meta-sep" aria-hidden="true"></span>
+        <span>Без продаж 30+ дней</span>
+        <span class="meta-sep" aria-hidden="true"></span>
+        <span>Общая стоимость от 50 000 ₽</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="page cabinet-page">
+    <section id="login-view" class="card login-card" aria-label="Вход в личный кабинет">
+      <div class="login-copy">
+        <span class="eyebrow eyebrow-dark">Доступ сотрудника</span>
+        <h2>Вход в личный кабинет</h2>
+        <p>
+          Выберите магазин, в котором вы работаете. В кабинете будут показаны
+          только позиции мёртвого стока этого магазина.
+        </p>
+      </div>
+      <form id="login-form" class="login-form">
+        <label class="field">
+          <span>Магазин</span>
+          <select id="login-facility" required>
+            <option value="">Загрузка магазинов…</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Сотрудник</span>
+          <input id="login-employee" type="text" maxlength="120" placeholder="Фамилия И.О." list="staff-list">
+          <datalist id="staff-list"></datalist>
+        </label>
+        <button class="btn" type="submit" id="login-submit">Войти в кабинет</button>
+      </form>
+    </section>
+
+    <div id="cabinet-view" hidden>
+      <section class="store-banner card" aria-label="Магазин сотрудника">
+        <div class="store-code" id="store-code">—</div>
+        <div class="store-info">
+          <h2 id="store-address">—</h2>
+          <p>
+            <span id="store-city">—</span>
+            <span class="info-sep" aria-hidden="true"></span>
+            <span id="store-employee">Сотрудник не указан</span>
+          </p>
+        </div>
+        <button type="button" id="change-store" class="btn btn-ghost btn-small">Сменить магазин</button>
+      </section>
+
+      <section class="cabinet-kpis" aria-label="Показатели магазина">
+        <article class="kpi">
+          <span class="kpi-label">Позиции мёртвого стока</span>
+          <strong class="kpi-value" id="kpi-batches">—</strong>
+          <span class="kpi-sub">доступны для возврата</span>
+        </article>
+        <article class="kpi">
+          <span class="kpi-label">Нераспроданные единицы</span>
+          <strong class="kpi-value" id="kpi-qty">—</strong>
+          <span class="kpi-sub">в выбранных фильтрах</span>
+        </article>
+        <article class="kpi kpi-alert">
+          <span class="kpi-label">Стоимость мёртвого стока</span>
+          <strong class="kpi-value" id="kpi-cost">—</strong>
+          <span class="kpi-sub">по закупочной цене</span>
+        </article>
+      </section>
+
+      <section class="filters card cabinet-filters" aria-label="Фильтры">
+        <label class="field">
+          <span>Поставщик</span>
+          <select id="filter-supplier">
+            <option value="">Все поставщики</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Категория</span>
+          <select id="filter-category">
+            <option value="">Все категории</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Статус</span>
+          <select id="filter-status">
+            <option value="">Все статусы</option>
+          </select>
+        </label>
+
+        <label class="field field-search">
+          <span>Поиск</span>
+          <input id="filter-search" type="search" placeholder="Товар, SKU, поставка, № СФ, № заявки">
+        </label>
+      </section>
+
+      <section class="card table-card" aria-label="Позиции для возврата">
+        <div class="card-head table-head">
+          <div>
+            <h3>Позиции для возврата</h3>
+            <p>Отметьте товары, которые хотите отправить на согласование поставщику</p>
+          </div>
+          <span id="table-count" class="count-badge">—</span>
+        </div>
+        <div class="table-wrap">
+          <table class="cabinet-table">
+            <colgroup>
+              <col style="width: 36px">
+              <col style="width: 112px">
+              <col style="width: 78px">
+              <col style="width: 88px">
+              <col style="width: 124px">
+              <col style="width: 80px">
+              <col style="width: 108px">
+              <col style="width: 100px">
+              <col style="width: 96px">
+              <col style="width: 92px">
+              <col style="width: 76px">
+              <col style="width: 88px">
+              <col style="width: 104px">
+              <col style="width: 92px">
+              <col style="width: 96px">
+              <col style="width: 96px">
+            </colgroup>
+            <thead>
+              <tr>
+                <th class="check-col">
+                  <input type="checkbox" id="select-page" aria-label="Выбрать все позиции на странице">
+                </th>
+                <th>Поставщик</th>
+                <th>Поставка</th>
+                <th>СФ/Заказ</th>
+                <th>Товар</th>
+                <th class="num">К возврату,<br>шт.</th>
+                <th class="num">Согласовано<br>к возврату, шт.</th>
+                <th class="num">Закупочная<br>цена/ед., руб.</th>
+                <th class="num">Стоимость,<br>руб.</th>
+                <th>Последняя<br>продажа</th>
+                <th class="num">Без продаж,<br>дн.</th>
+                <th>Заявка<br>на возврат</th>
+                <th>Задание<br>на перемещение</th>
+                <th class="agreement-col">СОВ</th>
+                <th>Способ<br>возврата</th>
+                <th>Статус</th>
+              </tr>
+            </thead>
+            <tbody id="items-body">
+              <tr><td colspan="16" class="empty">Загрузка данных…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-footer">
+          <span id="showing">—</span>
+          <div class="pager">
+            <button type="button" id="prev-page" class="btn btn-small" disabled>Назад</button>
+            <button type="button" id="next-page" class="btn btn-small" disabled>Вперёд</button>
+          </div>
+        </div>
+      </section>
+
+      <p class="footnote">
+        В список попадают только позиции мёртвого стока вашего магазина.
+        «К возврату, шт.» редактируется только после нажатия «Редактировать
+        остатки». Чтобы сохранить изменения, нажмите «Подтвердить остатки».
+        «Согласовано к возврату, шт.» заполняется после решения поставщика;
+        если он уменьшил количество, здесь будет утверждённое значение, а у
+        отклонённой позиции — 0. «Стоимость, руб.» считается как
+        «Согласовано к возврату, шт.» × «Закупочная цена/ед., руб.» после
+        решения поставщика; пока заявка на рассмотрении — как
+        «К возврату, шт.» × «Закупочная цена/ед., руб.». «Способ возврата»
+        определяется договором с поставщиком и не редактируется.
+        «Заявка на возврат» — номер заявки, в рамках которой рассматривается
+        позиция; поиск работает в том числе по её номеру.
+        «Задание на перемещение» — задание на перемещение в буферную зону:
+        нажмите на номер, чтобы открыть карточку, внести результаты и скачать
+        или отправить бланк. Позиции, уже включённые в задание, повторно
+        выбрать нельзя.
+      </p>
+    </div>
+  </main>
+
+  <div id="selection-bar" class="selection-bar" hidden>
+    <div class="selection-main">
+      <div class="selection-stats" aria-live="polite">
+        <span><strong id="sel-count">0</strong> поз.</span>
+        <span><strong id="sel-qty">0</strong> шт.</span>
+        <span class="selection-cost"><strong id="sel-cost">0 ₽</strong></span>
+      </div>
+      <p id="selection-hint" class="selection-hint" hidden>
+        Подтвердите остатки по всем выбранным позициям. Если остаток совпадает
+        с учётным, менять значение не нужно.
+      </p>
+    </div>
+    <div class="selection-actions">
+      <div class="action-group" id="documents-group">
+        <span class="action-group-label">Задание</span>
+        <div class="action-group-buttons">
+          <button type="button" id="magic-link" class="btn btn-small" title="Сформировать задание на перемещение для выбранных позиций и передать логисту">Создать задание</button>
+        </div>
+      </div>
+      <div class="action-group" id="status-group" hidden>
+        <span class="action-group-label">Статус возврата</span>
+        <div class="action-group-buttons">
+          <button type="button" id="edit-remainders" class="btn btn-small" hidden title="Разрешить редактирование остатков по выбранным позициям">Редактировать остатки</button>
+          <button type="button" id="confirm-remainders" class="btn btn-small" hidden title="Сохранить остатки и перевести в статус «Ожидает отправки на согласование поставщику»">Подтвердить остатки</button>
+          <button type="button" id="submit-approval" class="btn btn-small" hidden title="Перевести в статус «На согласовании»">Отправить на согласование поставщику</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="request-drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <aside id="request-drawer" class="drawer" role="dialog" aria-modal="true"
+         aria-labelledby="request-drawer-number" hidden>
+    <header class="drawer-head">
+      <div class="drawer-title">
+        <span class="drawer-eyebrow">Заявка на возврат</span>
+        <div class="drawer-heading">
+          <h2 id="request-drawer-number">—</h2>
+          <span id="request-drawer-status" class="request-status" hidden>—</span>
+        </div>
+        <p id="request-drawer-created">—</p>
+      </div>
+      <button type="button" id="request-drawer-close" class="modal-close" aria-label="Закрыть">×</button>
+    </header>
+
+    <div class="drawer-body">
+      <dl class="detail-meta">
+        <div>
+          <dt>Магазин сбора</dt>
+          <dd id="request-detail-store">—</dd>
+        </div>
+        <div>
+          <dt>Точка отгрузки</dt>
+          <dd id="request-detail-shipping">—</dd>
+        </div>
+      </dl>
+
+      <div class="table-wrap detail-wrap">
+        <table class="detail-table detail-table-decisions">
+          <colgroup>
+            <col style="width: 104px">
+            <col style="width: 130px">
+            <col style="width: 106px">
+            <col style="width: 92px">
+            <col style="width: 124px">
+            <col style="width: 84px">
+            <col style="width: 88px">
+            <col style="width: 104px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Артикул поставщика /<br>SKU</th>
+              <th>Товар</th>
+              <th>СФ/Заказ</th>
+              <th class="num">Запрошено<br>к возврату, шт.</th>
+              <th class="num">Согласовано<br>к возврату, шт.</th>
+              <th class="num">Закупочная<br>цена/ед., руб.</th>
+              <th class="num">Сумма к возврату,<br>руб.</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="request-detail-body">
+            <tr><td colspan="8" class="empty">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer class="drawer-foot" id="request-drawer-footer" hidden>
+      <div class="decision-summary" id="request-drawer-summary">—</div>
+      <a id="request-drawer-agreement" class="agreement-badge" hidden
+         target="_blank" rel="noopener"></a>
+    </footer>
+  </aside>
+
+  <div id="movement-drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <aside id="movement-drawer" class="drawer" role="dialog" aria-modal="true"
+         aria-labelledby="movement-drawer-number" hidden>
+    <header class="drawer-head">
+      <div class="drawer-title">
+        <span class="drawer-eyebrow">Задание на перемещение в буферную зону</span>
+        <div class="drawer-heading">
+          <h2 id="movement-drawer-number">—</h2>
+          <span id="movement-drawer-status" class="request-status" hidden>—</span>
+        </div>
+        <p id="movement-drawer-created">—</p>
+      </div>
+      <button type="button" id="movement-drawer-close" class="modal-close" aria-label="Закрыть">×</button>
+    </header>
+
+    <div class="drawer-body">
+      <dl class="detail-meta">
+        <div>
+          <dt>Магазин</dt>
+          <dd id="movement-detail-store">—</dd>
+        </div>
+        <div>
+          <dt>Автор задания</dt>
+          <dd id="movement-detail-author">—</dd>
+        </div>
+        <div>
+          <dt>Статус</dt>
+          <dd id="movement-detail-state">—</dd>
+        </div>
+        <div>
+          <dt>Ссылка действует до</dt>
+          <dd id="movement-detail-expires">—</dd>
+        </div>
+        <div>
+          <dt>Завершено</dt>
+          <dd id="movement-detail-completed">—</dd>
+        </div>
+      </dl>
+
+      <div class="movement-detail" id="movement-detail-body">
+        <p class="empty">Загрузка…</p>
+      </div>
+
+      <section class="movement-ai" id="movement-ai">
+        <h3>Резюме ИИ-контролёра</h3>
+        <p id="movement-ai-text">—</p>
+        <div id="movement-ai-items" class="movement-ai-items"></div>
+      </section>
+    </div>
+
+    <footer class="drawer-foot movement-foot" id="movement-drawer-footer">
+      <div class="movement-foot-icons" role="group" aria-label="Документы задания">
+        <button type="button" id="movement-email" class="icon-btn" title="Отправить по почте" aria-label="Отправить по почте">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/></svg>
+        </button>
+        <a id="movement-pdf" class="icon-btn" target="_blank" rel="noopener" title="Скачать PDF" aria-label="Скачать PDF">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </a>
+        <a id="movement-print" class="icon-btn" target="_blank" rel="noopener" title="Печать" aria-label="Печать">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+        </a>
+        <button type="button" id="movement-copy" class="icon-btn" hidden title="Копировать ссылку" aria-label="Копировать ссылку">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        </button>
+      </div>
+      <div class="movement-foot-primary">
+        <button type="button" id="movement-recheck" class="btn btn-small btn-ghost" hidden>Отправить на проверку</button>
+        <button type="button" id="movement-cancel-edit" class="btn btn-small btn-ghost" hidden>Отмена</button>
+        <button type="button" id="movement-start-edit" class="btn btn-small" hidden>Внести результаты</button>
+        <button type="button" id="movement-complete" class="btn btn-small" hidden>Завершить подсчёт</button>
+      </div>
+    </footer>
+  </aside>
+
+  <div id="movement-email-modal" class="modal-backdrop" hidden>
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="movement-email-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="movement-email-title">Отправить задание по почте</h3>
+          <p id="movement-email-hint">PDF будет сформирован по заданию.</p>
+        </div>
+        <button type="button" id="movement-email-close" class="modal-close" aria-label="Закрыть">×</button>
+      </div>
+      <form id="movement-email-form" class="email-form">
+        <label class="field">
+          <span>Email коллеги</span>
+          <input id="movement-email-to" type="email" required placeholder="name@company.ru" autocomplete="email">
+        </label>
+        <label class="field">
+          <span>Комментарий к письму</span>
+          <textarea id="movement-email-message" rows="3" maxlength="2000" placeholder="Необязательно"></textarea>
+        </label>
+        <p class="modal-note">
+          Если почтовый сервер не настроен, письмо отправить не удастся — скачайте
+          задание в PDF и прикрепите файл вручную.
+        </p>
+        <div class="modal-actions">
+          <button type="button" id="movement-email-cancel" class="btn btn-ghost">Отмена</button>
+          <button type="submit" class="btn" id="movement-email-send">Отправить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+  <script src="status-tooltip.js" defer></script>
+  <script src="agreement-badge.js" defer></script>
+  <script src="cabinet.js" defer></script>
+  <script src="request-drawer.js" defer></script>
+  <script src="movement-drawer.js" defer></script>
+</body>
+</html>

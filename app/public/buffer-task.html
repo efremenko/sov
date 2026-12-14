@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Задание на перемещение в буферную зону — фактический подсчёт">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Задание на перемещение в буферную зону</title>
+  <link rel="icon" type="image/png" href="/assets/logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/buffer-task.css">
+</head>
+<body class="buffer-body">
+  <div id="loading" class="loading-bar" aria-hidden="true"></div>
+
+  <header class="buffer-header">
+    <img class="buffer-logo" src="/assets/logo.png" alt="Сделай сам">
+    <div>
+      <span class="eyebrow">Буферная зона возврата</span>
+      <h1>Задание на перемещение</h1>
+    </div>
+  </header>
+
+  <main class="buffer-main">
+    <div id="state-message" class="card buffer-message" hidden>
+      <h2 id="state-title">—</h2>
+      <p id="state-text">—</p>
+    </div>
+
+    <div id="task-view" hidden>
+      <section class="card task-meta">
+        <div class="task-number">
+          <span class="eyebrow eyebrow-dark">Задание на перемещение в буферную зону</span>
+          <strong id="task-number">—</strong>
+        </div>
+        <dl class="task-facts">
+          <div>
+            <dt>Магазин</dt>
+            <dd id="task-store">—</dd>
+          </div>
+          <div>
+            <dt>Ссылка действует до</dt>
+            <dd id="task-expires">—</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section id="ai-summary" class="card ai-summary" hidden>
+        <h2>Резюме ИИ-контролёра</h2>
+        <p id="ai-summary-text">—</p>
+        <p id="ai-summary-note" class="buffer-footnote" hidden></p>
+      </section>
+
+      <p class="buffer-hint" id="buffer-hint">
+        Проверьте фактическое количество товара в буферной зоне и внесите
+        результат по каждому поставщику.
+      </p>
+
+      <div id="items" class="buffer-items"></div>
+
+      <div id="submit-bar" class="submit-bar" hidden>
+        <button type="button" id="submit" class="btn btn-block">Подтвердить подсчёт</button>
+      </div>
+
+      <p class="buffer-footnote" id="read-only-note" hidden>
+        Задание уже обработано. Данные показаны только для просмотра.
+        <button type="button" id="refresh" class="btn btn-small btn-inline">Обновить</button>
+      </p>
+    </div>
+  </main>
+
+  <div id="confirm-modal" class="modal-backdrop" hidden>
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="modal-head">
+        <div>
+          <h3 id="confirm-title">Подтвердить подсчёт?</h3>
+          <p>Данные будут отправлены на проверку и изменению не подлежат.</p>
+        </div>
+        <button type="button" id="confirm-close" class="modal-close" aria-label="Закрыть">×</button>
+      </div>
+      <div id="confirm-list" class="confirm-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="confirm-cancel" class="btn btn-ghost">Вернуться</button>
+        <button type="button" id="confirm-submit" class="btn">Отправить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+  <script src="/buffer-task.js" defer></script>
+</body>
+</html>

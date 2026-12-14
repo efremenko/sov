@@ -1,0 +1,9 @@
+.env
+node_modules/
+*.log
+*.sql.gz
+backup*.sql
+.DS_Store
+
+# Сгенерированные PDF соглашений (СОВ) и прочие артефакты рантайма.
+app/storage/

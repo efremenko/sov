@@ -1,0 +1,403 @@
+const crypto = require('crypto');
+
+// ---------------------------------------------------------------------------
+// Промежуточный слой между внутренними моделями БД и внешним ИИ-агентом (n8n).
+//
+// Внутренние таблицы не знают о формате внешнего сервиса: адаптер сам
+// собирает исходящий JSON и разбирает входящий callback, маппя его обратно
+// на реальные колонки. Ошибки общения с агентом не должны ломать основной
+// процесс логиста — отправка выполняется «выстрелил и забыл».
+// ---------------------------------------------------------------------------
+
+const REASON_CODES = [
+  'none',
+  'shortage',
+  'damaged_packaging',
+  'defect',
+  'typo_suspected',
+  'other',
+];
+
+const REASON_LABELS = {
+  none: 'Расхождений нет',
+  shortage: 'Недостача',
+  damaged_packaging: 'Повреждена упаковка',
+  defect: 'Брак',
+  typo_suspected: 'Похоже на опечатку',
+  other: 'Другое',
+};
+
+const DEFAULT_EXPIRY_HOURS = 72;
+
+function reasonLabel(code) {
+  return REASON_LABELS[code] || REASON_LABELS.other;
+}
+
+function isKnownReason(code) {
+  return REASON_CODES.includes(code);
+}
+
+function generateToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+// Сравнение секретов/токенов постоянного времени — без утечки по длине префикса.
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a ?? ''), 'utf8');
+  const right = Buffer.from(String(b ?? ''), 'utf8');
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+function httpError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  if (code) error.code = code;
+  return error;
+}
+
+function expiryFrom(now = new Date(), hours = DEFAULT_EXPIRY_HOURS) {
+  return new Date(now.getTime() + hours * 60 * 60 * 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Исходящий контракт
+// ---------------------------------------------------------------------------
+function buildDispatchPayload(movement, callbackUrl) {
+  return {
+    task_id: movement.id,
+    task_number: movement.number,
+    store_name: movement.facility_name || movement.facility_code,
+    mtz_email: movement.mtz_email || '',
+    callback_url: callbackUrl,
+    items: (movement.lines || []).map((line) => ({
+      item_id: line.id,
+      sku: line.sku,
+      name: line.product_name,
+      planned_qty: Number(line.plan_qty) || 0,
+      actual_qty:
+        line.warehouse_actual_qty === null ||
+        line.warehouse_actual_qty === undefined
+          ? Number(line.plan_qty) || 0
+          : Number(line.warehouse_actual_qty),
+      comment: line.warehouse_comment || line.note || '',
+      // Расшифровка по поставщикам: агент может указать, у кого именно
+      // недостача, а не только «позиция № 3».
+      suppliers: (line.suppliers || []).map((supplier) => ({
+        supplier_id: supplier.supplier_id,
+        supplier_name: supplier.name,
+        supply_numbers: supplier.supply_numbers || '',
+        planned_qty: Number(supplier.planned_qty) || 0,
+        actual_qty:
+          supplier.actual_qty === null || supplier.actual_qty === undefined
+            ? Number(supplier.planned_qty) || 0
+            : Number(supplier.actual_qty),
+        comment: supplier.comment || '',
+      })),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Входящий контракт: валидация
+// ---------------------------------------------------------------------------
+function parseCallbackPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw httpError(400, 'Некорректное тело callback');
+  }
+
+  const taskId = raw.task_id;
+  if (
+    taskId === null ||
+    taskId === undefined ||
+    String(taskId).trim() === ''
+  ) {
+    throw httpError(400, 'Не указан task_id');
+  }
+
+  const analysis = raw.analysis;
+  if (!analysis || typeof analysis !== 'object' || Array.isArray(analysis)) {
+    throw httpError(400, 'Не передан блок analysis');
+  }
+
+  const rawItems = Array.isArray(analysis.items_analysis)
+    ? analysis.items_analysis
+    : [];
+
+  const items = rawItems.map((entry) => {
+    if (!entry || typeof entry !== 'object') {
+      throw httpError(400, 'Некорректная строка items_analysis');
+    }
+    const itemId = entry.item_id;
+    if (itemId === null || itemId === undefined || String(itemId).trim() === '') {
+      throw httpError(400, 'В items_analysis не указан item_id');
+    }
+
+    const reason = entry.reason === undefined || entry.reason === null
+      ? 'none'
+      : String(entry.reason);
+    if (!isKnownReason(reason)) {
+      throw httpError(400, `Неизвестный код расхождения: ${reason}`);
+    }
+
+    let verifiedQty = null;
+    if (entry.verified_qty !== undefined && entry.verified_qty !== null) {
+      const value = Number(entry.verified_qty);
+      if (!Number.isInteger(value) || value < 0) {
+        throw httpError(400, 'verified_qty должен быть целым неотрицательным');
+      }
+      verifiedQty = value;
+    }
+
+    return {
+      item_id: String(itemId),
+      sku: entry.sku ? String(entry.sku) : null,
+      verified_qty: verifiedQty,
+      reason,
+      note: entry.note ? String(entry.note).slice(0, 4000) : null,
+    };
+  });
+
+  return {
+    taskId: String(taskId),
+    hasDiscrepancies: Boolean(analysis.has_discrepancies),
+    requiresManualCheck: Boolean(analysis.requires_manual_check),
+    summary: analysis.summary_for_mtz
+      ? String(analysis.summary_for_mtz).slice(0, 8000)
+      : null,
+    items,
+  };
+}
+
+// Позиция считается «чистой», если агент не нашёл расхождений и не просит
+// ручную проверку. Такие позиции сразу уходят на согласование поставщику.
+function itemIsClean(item, requiresManualCheck) {
+  const reason = item.reason || 'none';
+  return reason === 'none' && !requiresManualCheck;
+}
+
+// ---------------------------------------------------------------------------
+// Фабрика адаптера
+// ---------------------------------------------------------------------------
+function createBufferAuditAdapter(options = {}) {
+  const pool = options.pool;
+  if (!pool) throw new Error('BufferAuditAgentAdapter: не передан пул PostgreSQL');
+
+  const logger = options.logger || console;
+  const env = options.env || process.env;
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const webhookUrl = (env.BUFFER_AGENT_WEBHOOK_URL || '').trim();
+  const secret = env.BUFFER_AGENT_SECRET || '';
+  const baseUrl = (env.APP_BASE_URL || '').replace(/\/+$/, '');
+  const callbackUrl = `${baseUrl}/api/integrations/buffer-audit/callback`;
+
+  // Исходящий вызов. Никогда не бросает исключение наружу: ошибка агента
+  // логируется, но не блокирует сохранённые данные логиста.
+  async function dispatchTaskForAudit(movement) {
+    if (!webhookUrl) {
+      logger.warn(
+        '[buffer-agent] BUFFER_AGENT_WEBHOOK_URL не задан — отправка пропущена'
+      );
+      return { ok: false, skipped: true };
+    }
+
+    const payload = buildDispatchPayload(movement, callbackUrl);
+
+    try {
+      const response = await fetchImpl(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Webhook-Secret': secret,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response || !response.ok) {
+        logger.error(
+          `[buffer-agent] вебхук ответил ${response ? response.status : 'нет ответа'} ` +
+          `по заданию ${movement.number}`
+        );
+        return { ok: false, status: response ? response.status : null };
+      }
+
+      logger.log(
+        `[buffer-agent] задание ${movement.number} отправлено на проверку ` +
+        `(${payload.items.length} поз.)`
+      );
+      return { ok: true, status: response.status };
+    } catch (error) {
+      logger.error(
+        `[buffer-agent] не удалось отправить задание ${movement.number}: ` +
+        `${error.message}`
+      );
+      return { ok: false, error: error.message };
+    }
+  }
+
+  // Входящий callback: маппинг analysis обратно на колонки и статусы позиций.
+  async function handleAuditCallback(rawPayload) {
+    const payload = parseCallbackPayload(rawPayload);
+    const movementId = Number(payload.taskId);
+    if (!Number.isInteger(movementId) || movementId <= 0) {
+      throw httpError(400, 'Некорректный task_id');
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: movementRows } = await client.query(
+        `SELECT id, number, facility_id, task_status, completed_at, audit_at
+         FROM return_movement
+         WHERE id = $1
+         FOR UPDATE`,
+        [movementId]
+      );
+      const movement = movementRows[0];
+      if (!movement) {
+        throw httpError(404, 'Задание не найдено');
+      }
+
+      // Идемпотентность: повторный callback после обработки ничего не меняет.
+      if (movement.audit_at) {
+        await client.query('ROLLBACK');
+        return { ok: true, alreadyProcessed: true, items: 0 };
+      }
+
+      // Проверку применяем только после того, как логист внёс факт: иначе
+      // callback обогнал бы сабмит и заблокировал ссылку.
+      if (!movement.completed_at) {
+        throw httpError(
+          409,
+          'Логист ещё не внёс фактические данные',
+          'NOT_SUBMITTED'
+        );
+      }
+
+      const { rows: itemRows } = await client.query(
+        `SELECT id, batch_ids
+         FROM return_movement_item
+         WHERE movement_id = $1`,
+        [movementId]
+      );
+      const itemById = new Map(itemRows.map((row) => [String(row.id), row]));
+
+      const batchStatusById = new Map();
+
+      for (const item of payload.items) {
+        const row = itemById.get(item.item_id);
+        if (!row) continue;
+
+        const clean = itemIsClean(item, payload.requiresManualCheck);
+        const nextStatus = clean ? 'awaiting_submission' : 'awaiting_confirmation';
+
+        await client.query(
+          `UPDATE return_movement_item
+           SET verified_qty = COALESCE($2, verified_qty),
+               discrepancy_reason = $3,
+               ai_note = $4
+           WHERE id = $1 AND movement_id = $5`,
+          [
+            row.id,
+            item.verified_qty,
+            item.reason,
+            item.note,
+            movementId,
+          ]
+        );
+
+        // Если одна партия встречается в нескольких строках, «ручной» статус
+        // имеет приоритет: он требует внимания сотрудника.
+        for (const batchId of row.batch_ids || []) {
+          const key = String(batchId);
+          const current = batchStatusById.get(key);
+          if (current === 'awaiting_confirmation') continue;
+          batchStatusById.set(key, nextStatus);
+        }
+      }
+
+      if (batchStatusById.size) {
+        const batchIds = [];
+        const statuses = [];
+        for (const [batchId, status] of batchStatusById) {
+          batchIds.push(Number(batchId));
+          statuses.push(status);
+        }
+
+        await client.query(
+          `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
+           SELECT v.batch_id, $3, v.status, 'ИИ-контролёр'
+           FROM unnest($1::bigint[], $2::text[]) AS v(batch_id, status)
+           JOIN stock_batch b ON b.id = v.batch_id
+           LEFT JOIN batch_status bs ON bs.batch_id = v.batch_id
+           WHERE b.facility_id = $3
+             AND COALESCE(bs.status, 'pending') IN ('stock_check')
+           ON CONFLICT (batch_id) DO UPDATE SET
+             facility_id = EXCLUDED.facility_id,
+             status = EXCLUDED.status,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = now()`,
+          [batchIds, statuses, movement.facility_id]
+        );
+      }
+
+      await client.query(
+        `UPDATE return_movement
+         SET ai_summary = $2,
+             has_discrepancies = $3,
+             requires_manual_check = $4,
+             task_status = 'completed',
+             completed_at = COALESCE(completed_at, now()),
+             audit_at = now()
+         WHERE id = $1`,
+        [
+          movementId,
+          payload.summary,
+          payload.hasDiscrepancies,
+          payload.requiresManualCheck,
+        ]
+      );
+
+      await client.query('COMMIT');
+
+      logger.log(
+        `[buffer-agent] проверка задания ${movement.number}: позиций ` +
+        `${payload.items.length}, расхождения ${payload.hasDiscrepancies ? 'есть' : 'нет'}`
+      );
+
+      return {
+        ok: true,
+        alreadyProcessed: false,
+        items: payload.items.length,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  return {
+    dispatchTaskForAudit,
+    handleAuditCallback,
+    webhookUrl,
+    callbackUrl,
+    hasWebhook: Boolean(webhookUrl),
+  };
+}
+
+module.exports = {
+  createBufferAuditAdapter,
+  buildDispatchPayload,
+  parseCallbackPayload,
+  itemIsClean,
+  generateToken,
+  safeEqual,
+  expiryFrom,
+  reasonLabel,
+  REASON_CODES,
+  REASON_LABELS,
+  DEFAULT_EXPIRY_HOURS,
+};

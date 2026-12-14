@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Дашборд мёртвого стока магазинов «Сделай сам»">
+  <title>СОВ · Мёртвый сток</title>
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="drawer.css">
+</head>
+<body>
+  <div id="loading" class="loading-bar" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="assets/logo.png" alt="Сделай сам">
+      <div class="brand-text">
+        <span class="eyebrow">Логистика</span>
+        <h1>Мёртвый сток</h1>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="topbar-meta" aria-label="Критерии мёртвого стока">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Доступно к продаже</span>
+        <span class="meta-sep" aria-hidden="true"></span>
+        <span>Без продаж 30+ дней</span>
+        <span class="meta-sep" aria-hidden="true"></span>
+        <span>Общая стоимость от 50 000 ₽</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="intro">
+      <div>
+        <h2>Что залежалось на полках</h2>
+        <p>
+          Поставки в магазины, последняя продажа из партии и замороженные деньги.
+          Резервы под клиентские заказы считаются проданным товаром и
+          учитываются в последней продаже.
+        </p>
+      </div>
+      <button type="button" id="reset-filters" class="btn btn-ghost">Сбросить фильтры</button>
+    </section>
+
+    <section class="filters card" aria-label="Фильтры">
+      <label class="field">
+        <span>Поставщик</span>
+        <select id="filter-supplier">
+          <option value="">Все поставщики</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Магазин</span>
+        <select id="filter-facility">
+          <option value="">Все магазины</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Категория</span>
+        <select id="filter-category">
+          <option value="">Все категории</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Статус</span>
+        <select id="filter-status">
+          <option value="">Все статусы</option>
+        </select>
+      </label>
+
+      <label class="field field-search">
+        <span>Поиск</span>
+        <input id="filter-search" type="search" placeholder="Товар, SKU, поставщик, магазин, № заявки">
+      </label>
+    </section>
+
+    <section class="kpis" aria-label="Ключевые показатели">
+      <article class="kpi kpi-alert">
+        <span class="kpi-label">Стоимость мёртвого стока</span>
+        <strong class="kpi-value" id="kpi-cost">—</strong>
+        <span class="kpi-sub" id="kpi-cost-sub">загрузка…</span>
+      </article>
+      <article class="kpi">
+        <span class="kpi-label">Нераспроданные единицы</span>
+        <strong class="kpi-value" id="kpi-qty">—</strong>
+        <span class="kpi-sub" id="kpi-qty-sub">загрузка…</span>
+      </article>
+      <article class="kpi">
+        <span class="kpi-label">Позиции мёртвого стока</span>
+        <strong class="kpi-value" id="kpi-batches">—</strong>
+        <span class="kpi-sub" id="kpi-batches-sub">загрузка…</span>
+      </article>
+      <article class="kpi">
+        <span class="kpi-label">Средний простой</span>
+        <strong class="kpi-value" id="kpi-days">—</strong>
+        <span class="kpi-sub">без продаж</span>
+      </article>
+    </section>
+
+    <section class="charts" aria-label="Графики">
+      <div class="chart-col">
+        <article class="card chart-card chart-suppliers">
+          <div class="card-head">
+            <div>
+              <h3>Поставщики</h3>
+              <p>Стоимость мёртвого стока, топ-12</p>
+            </div>
+          </div>
+          <div id="supplier-bars" class="bars" role="list"></div>
+        </article>
+
+        <article class="card chart-card chart-age">
+          <div class="card-head">
+            <div>
+              <h3>Период отсутствия продаж</h3>
+              <p>Стоимость по интервалам</p>
+            </div>
+          </div>
+          <div id="age-bars" class="bars" role="list"></div>
+        </article>
+      </div>
+
+      <div class="chart-col">
+        <article class="card chart-card chart-categories">
+          <div class="card-head">
+            <div>
+              <h3>Категории</h3>
+              <p>Структура мёртвого стока</p>
+            </div>
+          </div>
+          <div class="donut-layout">
+            <div id="category-donut" class="donut">
+              <div class="donut-center">
+                <strong id="donut-total">—</strong>
+                <small>мёртвый сток</small>
+              </div>
+            </div>
+            <div id="category-legend" class="legend"></div>
+          </div>
+        </article>
+
+        <article class="card chart-card chart-stores">
+          <div class="card-head">
+            <div>
+              <h3>Магазины</h3>
+              <p>Стоимость мёртвого стока, топ-10</p>
+            </div>
+          </div>
+          <div id="store-bars" class="bars" role="list"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="card table-card" aria-label="Детализация">
+      <div class="card-head table-head">
+        <div>
+          <h3>Детализация по поставкам</h3>
+          <p>Каждая строка — товар из конкретной поставки в магазин</p>
+        </div>
+        <span id="table-count" class="count-badge">—</span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="dashboard-table">
+          <colgroup>
+            <col style="width: 120px">
+            <col style="width: 92px">
+            <col style="width: 132px">
+            <col style="width: 146px">
+            <col style="width: 90px">
+            <col style="width: 130px">
+            <col style="width: 112px">
+            <col style="width: 104px">
+            <col style="width: 92px">
+            <col style="width: 88px">
+            <col style="width: 96px">
+            <col style="width: 92px">
+            <col style="width: 56px">
+            <col style="width: 116px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Поставщик</th>
+              <th>Поставка</th>
+              <th>Магазин</th>
+              <th>Товар</th>
+              <th class="num">Доступно<br>к&nbsp;возврату,<br>шт.</th>
+              <th class="num">Подтверждённый<br>остаток, шт.</th>
+              <th class="num">Согласовано<br>к возврату, шт.</th>
+              <th class="num">Закупочная<br>цена/ед., руб.</th>
+              <th class="num">Стоимость,<br>руб.</th>
+              <th>Последняя<br>продажа</th>
+              <th class="num">Без продаж,<br>дн.</th>
+              <th>Заявка<br>на возврат</th>
+              <th class="agreement-col">СОВ</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="items-body">
+            <tr><td colspan="14" class="empty">Загрузка данных…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="table-footer">
+        <span id="showing">—</span>
+        <div class="pager">
+          <button type="button" id="prev-page" class="btn btn-small" disabled>Назад</button>
+          <button type="button" id="next-page" class="btn btn-small" disabled>Вперёд</button>
+        </div>
+      </div>
+    </section>
+
+    <p class="footnote">
+      Для непроданных партий отсчёт идёт с даты приёмки. Стоимость — закупочная.
+    </p>
+  </main>
+
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+  <div id="request-drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <aside id="request-drawer" class="drawer" role="dialog" aria-modal="true"
+         aria-labelledby="request-drawer-number" hidden>
+    <header class="drawer-head">
+      <div class="drawer-title">
+        <span class="drawer-eyebrow">Заявка на возврат</span>
+        <div class="drawer-heading">
+          <h2 id="request-drawer-number">—</h2>
+          <span id="request-drawer-status" class="request-status" hidden>—</span>
+        </div>
+        <p id="request-drawer-created">—</p>
+      </div>
+      <button type="button" id="request-drawer-close" class="modal-close" aria-label="Закрыть">×</button>
+    </header>
+
+    <div class="drawer-body">
+      <dl class="detail-meta">
+        <div>
+          <dt>Магазин сбора</dt>
+          <dd id="request-detail-store">—</dd>
+        </div>
+        <div>
+          <dt>Точка отгрузки</dt>
+          <dd id="request-detail-shipping">—</dd>
+        </div>
+      </dl>
+
+      <div class="table-wrap detail-wrap">
+        <table class="detail-table detail-table-decisions">
+          <colgroup>
+            <col style="width: 104px">
+            <col style="width: 130px">
+            <col style="width: 106px">
+            <col style="width: 92px">
+            <col style="width: 124px">
+            <col style="width: 84px">
+            <col style="width: 88px">
+            <col style="width: 104px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th>Артикул поставщика /<br>SKU</th>
+              <th>Товар</th>
+              <th>СФ/Заказ</th>
+              <th class="num">Запрошено<br>к возврату, шт.</th>
+              <th class="num">Согласовано<br>к возврату, шт.</th>
+              <th class="num">Закупочная<br>цена/ед., руб.</th>
+              <th class="num">Сумма к возврату,<br>руб.</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="request-detail-body">
+            <tr><td colspan="8" class="empty">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer class="drawer-foot" id="request-drawer-footer" hidden>
+      <div class="decision-summary" id="request-drawer-summary">—</div>
+      <a id="request-drawer-agreement" class="agreement-badge" hidden
+         target="_blank" rel="noopener"></a>
+    </footer>
+  </aside>
+
+  <script src="status-tooltip.js" defer></script>
+  <script src="agreement-badge.js" defer></script>
+  <script src="request-drawer.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
