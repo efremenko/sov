@@ -16,6 +16,13 @@ const {
   expiryFrom,
   reasonLabel,
 } = require('./lib/buffer-audit-agent');
+const {
+  loadMovementBatchStats,
+  computeMovementBatchStatuses,
+  applyMovementBatchStatuses,
+  syncMovementBatchCounts,
+  applyMovementBatchOverrides,
+} = require('./lib/movement-batch-stats');
 
 const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL })
@@ -26,8 +33,10 @@ const pool = process.env.DATABASE_URL
 const bufferAgent = createBufferAuditAdapter({ pool, logger: console });
 
 // Общий адрес почты смены магазина, на который уходит magic link.
-// По требованию — единый адрес для всех магазинов.
-const BUFFER_LINK_EMAIL = 'sklad@local.test';
+// По требованию — единый адрес для всех магазинов; можно переопределить
+// переменной окружения DEFAULT_WAREHOUSE_EMAIL.
+const BUFFER_LINK_EMAIL =
+  (process.env.DEFAULT_WAREHOUSE_EMAIL || '').trim() || 'sklad@local.test';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -1339,7 +1348,10 @@ function buildMovementLines(source) {
       // партии каждого поставщика отдельно, иначе расхождение не отнести
       // к конкретному поставщику и нельзя понять, кому оформлять СОВ.
       if (qty > 0) {
-        const supplierKey = String(batch.supplier_id ?? batch.supplier_name);
+        // Строка поставщика всегда относится к конкретной партии: если у
+        // одного поставщика в локации несколько партий одного SKU, факт по
+        // ним вводится отдельно и потом суммируется по batch_id.
+        const supplierKey = `${batch.supplier_id ?? batch.supplier_name}|${batch.batch_id}`;
         let supplier = line.supplierMap.get(supplierKey);
         if (!supplier) {
           supplier = {
@@ -1375,7 +1387,11 @@ function buildMovementLines(source) {
         .sort(
           (a, b) =>
             b.planned_qty - a.planned_qty ||
-            a.name.localeCompare(b.name, 'ru')
+            a.name.localeCompare(b.name, 'ru') ||
+            String(a.supply_numbers).localeCompare(
+              String(b.supply_numbers),
+              'ru'
+            )
         );
       delete line.supplierMap;
       return { ...line, suppliers };
@@ -2445,6 +2461,9 @@ const BUFFER_TASK_COLUMNS = `
   rm.id, rm.number, rm.created_at, rm.token, rm.task_status, rm.expires_at,
   rm.completed_at, rm.audit_at, rm.ai_summary, rm.has_discrepancies,
   rm.requires_manual_check, rm.total_sku, rm.total_qty,
+  rm.facility_id,
+  rm.assigned_staff_id, rm.assigned_at, rm.completed_manually,
+  assigned.full_name AS assigned_staff_name,
   f.code AS facility_code, f.name AS facility_name, f.address AS facility_address
 `;
 
@@ -2454,10 +2473,60 @@ async function findMovementByToken(token) {
     `SELECT ${BUFFER_TASK_COLUMNS}
      FROM return_movement rm
      JOIN facility f ON f.id = rm.facility_id
+     LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
      WHERE rm.token = $1`,
     [token]
   );
   return rows[0] || null;
+}
+
+// Активированные сотрудники магазина для выбора исполнителя по magic link.
+async function loadFacilityStaff(facilityId) {
+  const { rows } = await pool.query(
+    `SELECT id, full_name, role
+     FROM staff
+     WHERE facility_id = $1 AND is_active
+     ORDER BY full_name`,
+    [facilityId]
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    full_name: row.full_name,
+    role: row.role,
+  }));
+}
+
+async function findFacilityStaff(facilityId, staffId) {
+  const { rows } = await pool.query(
+    `SELECT id, full_name, role
+     FROM staff
+     WHERE id = $1 AND facility_id = $2 AND is_active`,
+    [staffId, facilityId]
+  );
+  return rows[0] || null;
+}
+
+// staff_id приходит из query, заголовка X-Staff-Id или тела запроса.
+function parseStaffId(req) {
+  const raw =
+    (req.body && req.body.staff_id) ??
+    req.query.staff_id ??
+    req.headers['x-staff-id'];
+  return parseId(raw);
+}
+
+// 403 для попытки открыть/отправить задание, закреплённое за другим
+// сотрудником. staff_list нужен фронтенду, чтобы предложить перевыбор.
+async function sendTaskTaken(res, movement) {
+  const staffList = await loadFacilityStaff(movement.facility_id);
+  const name = movement.assigned_staff_name || 'другой сотрудник';
+  res.status(403).json({
+    error: `Задание уже взято в работу сотрудником: ${name}`,
+    code: 'TASK_TAKEN',
+    assigned_staff_id: movement.assigned_staff_id || null,
+    assigned_staff_name: movement.assigned_staff_name || null,
+    staff_list: staffList,
+  });
 }
 
 // Разбивка позиций задания по поставщикам, сгруппированная по item_id.
@@ -2499,7 +2568,8 @@ async function loadBufferTaskItems(movementId) {
       `SELECT
          id AS item_id, line_no, location_code, location_name, sku, barcode,
          product_name, plan_qty, batch_ids, warehouse_actual_qty,
-         warehouse_comment, verified_qty, discrepancy_reason, ai_note
+         warehouse_comment, verified_qty, discrepancy_reason, ai_note,
+         requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,
@@ -2515,12 +2585,13 @@ async function loadBufferTaskItems(movementId) {
 }
 
 function bufferItemView(row) {
+  const batchIds = Array.isArray(row.batch_ids)
+    ? row.batch_ids.map((id) => Number(id))
+    : [];
   return {
     item_id: row.item_id,
-    batch_id:
-      Array.isArray(row.batch_ids) && row.batch_ids.length
-        ? row.batch_ids[0]
-        : null,
+    batch_id: batchIds.length ? batchIds[0] : null,
+    batch_ids: batchIds,
     sku: row.sku,
     barcode: row.barcode,
     name: row.product_name,
@@ -2536,6 +2607,7 @@ function bufferItemView(row) {
       ? reasonLabel(row.discrepancy_reason)
       : null,
     ai_note: row.ai_note || null,
+    requires_manual_check: Boolean(row.requires_manual_check),
     suppliers: Array.isArray(row.suppliers) ? row.suppliers : [],
   };
 }
@@ -2547,12 +2619,17 @@ function bufferItemView(row) {
 async function saveMovementActuals(client, movementId, rawItems) {
   const [itemsResult, suppliersByItem] = await Promise.all([
     client.query(
-      `SELECT id FROM return_movement_item WHERE movement_id = $1`,
+      `SELECT id, product_name, plan_qty
+       FROM return_movement_item
+       WHERE movement_id = $1`,
       [movementId]
     ),
     loadMovementSuppliers(client, movementId),
   ]);
   const validIds = new Set(itemsResult.rows.map((row) => String(row.id)));
+  const itemById = new Map(
+    itemsResult.rows.map((row) => [String(row.id), row])
+  );
 
   for (const raw of rawItems) {
     const itemId = parseId(raw && raw.item_id);
@@ -2560,6 +2637,9 @@ async function saveMovementActuals(client, movementId, rawItems) {
       throw httpError(400, 'В задании нет такой позиции');
     }
 
+    const itemRow = itemById.get(String(itemId)) || {};
+    const productName = itemRow.product_name || 'позиция';
+    const planQty = Number(itemRow.plan_qty) || 0;
     const supplierRows = suppliersByItem.get(String(itemId)) || [];
 
     if (!supplierRows.length) {
@@ -2573,6 +2653,15 @@ async function saveMovementActuals(client, movementId, rawItems) {
       }
       const comment =
         typeof raw.comment === 'string' ? raw.comment.trim().slice(0, 2000) : '';
+
+      if (qty > planQty && !comment) {
+        throw httpError(
+          400,
+          `Факт по позиции «${productName}» превышает план — ` +
+            'заполните комментарий склада',
+          'COMMENT_REQUIRED'
+        );
+      }
 
       await client.query(
         `UPDATE return_movement_item
@@ -2639,6 +2728,16 @@ async function saveMovementActuals(client, movementId, rawItems) {
           ? entry.comment.trim().slice(0, 2000)
           : '';
 
+      const supplierPlan = Number(supplier.planned_qty) || 0;
+      if (qty > supplierPlan && !comment) {
+        throw httpError(
+          400,
+          `Факт по позиции «${productName}» (${supplier.name}) превышает ` +
+            'план — заполните комментарий склада',
+          'COMMENT_REQUIRED'
+        );
+      }
+
       await client.query(
         `UPDATE return_movement_item_supplier
          SET actual_qty = $2,
@@ -2683,15 +2782,18 @@ async function loadMovementForCard(movementId) {
        rm.id, rm.number, rm.created_at, rm.employee_name, rm.basis,
        rm.target_zone, rm.total_sku, rm.total_qty, rm.display_qty,
        rm.warnings, rm.token, rm.task_status, rm.expires_at,
-       rm.completed_at, rm.audit_at, rm.ai_summary,
+       rm.completed_at, rm.audit_at, rm.confirmed_at, rm.ai_summary,
        rm.has_discrepancies, rm.requires_manual_check,
        rm.created_by_staff_id, rm.facility_id,
+       rm.assigned_staff_id, rm.assigned_at, rm.completed_manually,
        f.code AS facility_code, f.name AS facility_name,
        f.address AS facility_address,
-       s.full_name AS staff_name
+       s.full_name AS staff_name,
+       assigned.full_name AS assigned_staff_name
      FROM return_movement rm
      JOIN facility f ON f.id = rm.facility_id
      LEFT JOIN staff s ON s.id = rm.created_by_staff_id
+     LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
      WHERE rm.id = $1`,
     [movementId]
   );
@@ -2705,7 +2807,7 @@ async function loadMovementForCard(movementId) {
          sku, barcode, product_name, batch_ids, batch_numbers,
          plan_qty, is_display, note,
          warehouse_actual_qty, warehouse_comment, verified_qty,
-         discrepancy_reason, ai_note
+         discrepancy_reason, ai_note, requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,
@@ -2728,6 +2830,40 @@ async function loadMovementForCard(movementId) {
     suppliers: suppliersByItem.get(String(line.item_id)) || [],
   }));
 
+  // Статусы и подтверждённые остатки партий нужны карточке для быстрых
+  // решений по строкам «Ожидает подтверждения».
+  const { stats } = await loadMovementBatchStats(pool, movementId);
+  const batchIds = [...stats.keys()];
+  if (batchIds.length) {
+    const { rows: batchRows } = await pool.query(
+      `SELECT b.id, b.qty_received, b.qty_available,
+              bs.status, bc.qty_counted
+       FROM stock_batch b
+       LEFT JOIN batch_status bs ON bs.batch_id = b.id
+       LEFT JOIN batch_count bc ON bc.batch_id = b.id
+       WHERE b.id = ANY($1::bigint[])
+       ORDER BY b.id`,
+      [batchIds]
+    );
+    movement.batchMeta = batchRows.map((row) => {
+      const stat = stats.get(Number(row.id));
+      return {
+        batch_id: Number(row.id),
+        status: row.status || null,
+        status_label: row.status ? statusLabel(row.status) : null,
+        qty_received: Number(row.qty_received) || 0,
+        qty_available: Number(row.qty_available) || 0,
+        qty_counted:
+          row.qty_counted === null ? null : Number(row.qty_counted),
+        total_planned_qty: stat ? stat.totalPlannedQty : 0,
+        total_actual_qty: stat ? stat.totalActualQty : 0,
+        total_verified_qty: stat ? stat.totalVerifiedQty : 0,
+      };
+    });
+  } else {
+    movement.batchMeta = [];
+  }
+
   return movement;
 }
 
@@ -2745,12 +2881,17 @@ function movementCardView(movement) {
     status: movement.task_status,
     expires_at: movement.expires_at,
     completed_at: movement.completed_at,
+    confirmed_at: movement.confirmed_at || null,
     audited: Boolean(movement.audit_at),
     audit_at: movement.audit_at,
     link_url: movement.token ? bufferTaskUrl(movement.token) : null,
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
+    assigned_staff_id: movement.assigned_staff_id || null,
+    assigned_staff_name: movement.assigned_staff_name || null,
+    assigned_at: movement.assigned_at || null,
+    completed_manually: Boolean(movement.completed_manually),
   };
 }
 
@@ -2773,6 +2914,8 @@ function bufferTaskView(movement) {
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
+    assigned_staff_id: movement.assigned_staff_id || null,
+    assigned_staff_name: movement.assigned_staff_name || null,
   };
 }
 
@@ -2908,12 +3051,70 @@ app.post('/api/cabinet/movement/magic-link', async (req, res, next) => {
 
 app.get('/api/public/buffer-tasks/:token', async (req, res, next) => {
   try {
-    const movement = await findMovementByToken(String(req.params.token || ''));
+    const token = String(req.params.token || '');
+    const movement = await findMovementByToken(token);
     if (!movement) {
       throw httpError(404, 'Задание не найдено');
     }
 
     await assertBufferTaskUsable(movement);
+
+    const staffId = parseStaffId(req);
+    const isPending = movement.task_status === 'pending';
+
+    // Закрепление имеет смысл только для активного задания. Завершённые и
+    // просроченные ссылки отдаём только для просмотра, без выбора сотрудника.
+    if (isPending) {
+      if (!movement.assigned_staff_id) {
+        if (!staffId) {
+          const staffList = await loadFacilityStaff(movement.facility_id);
+          return res.json({
+            requires_staff_selection: true,
+            task_number: movement.number,
+            store_name: movement.facility_name || movement.facility_code,
+            store_code: movement.facility_code,
+            store_address: movement.facility_address || '',
+            expires_at: movement.expires_at,
+            staff_list: staffList,
+          });
+        }
+
+        const staff = await findFacilityStaff(movement.facility_id, staffId);
+        if (!staff) {
+          throw httpError(
+            400,
+            'Сотрудник не найден в этом магазине',
+            'INVALID_STAFF'
+          );
+        }
+
+        // Атомарное закрепление: если параллельный запрос успел раньше,
+        // перечитываем задание и работаем по фактическому исполнителю.
+        const assigned = await pool.query(
+          `UPDATE return_movement
+           SET assigned_staff_id = $2, assigned_at = now()
+           WHERE id = $1 AND assigned_staff_id IS NULL
+           RETURNING id`,
+          [movement.id, staffId]
+        );
+
+        if (!assigned.rows.length) {
+          const fresh = await findMovementByToken(token);
+          if (
+            fresh &&
+            Number(fresh.assigned_staff_id) !== Number(staffId)
+          ) {
+            return sendTaskTaken(res, fresh);
+          }
+        } else {
+          movement.assigned_staff_id = staffId;
+          movement.assigned_staff_name = staff.full_name;
+          movement.assigned_at = new Date();
+        }
+      } else if (Number(movement.assigned_staff_id) !== Number(staffId)) {
+        return sendTaskTaken(res, movement);
+      }
+    }
 
     const rows = await loadBufferTaskItems(movement.id);
     res.json({
@@ -2944,15 +3145,20 @@ app.post('/api/public/buffer-tasks/:token/submit', async (req, res, next) => {
       throw httpError(400, 'Не переданы позиции задания');
     }
 
+    const staffId = parseStaffId(req);
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
       const { rows: lockedRows } = await client.query(
-        `SELECT id, task_status, completed_at, expires_at
-         FROM return_movement
-         WHERE id = $1
-         FOR UPDATE`,
+        `SELECT rm.id, rm.task_status, rm.completed_at, rm.expires_at,
+                rm.facility_id, rm.assigned_staff_id,
+                assigned.full_name AS assigned_staff_name
+         FROM return_movement rm
+         LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
+         WHERE rm.id = $1
+         FOR UPDATE OF rm`,
         [movement.id]
       );
       const locked = lockedRows[0];
@@ -2961,6 +3167,32 @@ app.post('/api/public/buffer-tasks/:token/submit', async (req, res, next) => {
       }
       if (locked.completed_at || locked.task_status === 'completed') {
         throw httpError(409, 'Задание уже обработано', 'ALREADY_COMPLETED');
+      }
+
+      if (locked.task_status === 'pending') {
+        if (!locked.assigned_staff_id) {
+          const staffList = await loadFacilityStaff(locked.facility_id);
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            error:
+              'Сначала выберите сотрудника и возьмите задание в работу',
+            code: 'NOT_ASSIGNED',
+            staff_list: staffList,
+          });
+        }
+        if (Number(locked.assigned_staff_id) !== Number(staffId)) {
+          const staffList = await loadFacilityStaff(locked.facility_id);
+          await client.query('ROLLBACK');
+          return res.status(403).json({
+            error:
+              `Задание уже взято в работу сотрудником: ` +
+              `${locked.assigned_staff_name || 'другой сотрудник'}`,
+            code: 'TASK_TAKEN',
+            assigned_staff_id: locked.assigned_staff_id,
+            assigned_staff_name: locked.assigned_staff_name || null,
+            staff_list: staffList,
+          });
+        }
       }
 
       await saveMovementActuals(client, movement.id, rawItems);
@@ -3039,7 +3271,7 @@ app.get('/api/cabinet/buffer-tasks', async (req, res, next) => {
         `SELECT
            id AS item_id, movement_id, line_no, sku, barcode, product_name,
            plan_qty, warehouse_actual_qty, warehouse_comment, verified_qty,
-           discrepancy_reason, ai_note
+           discrepancy_reason, ai_note, requires_manual_check
          FROM return_movement_item
          WHERE movement_id = ANY($1::bigint[])
          ORDER BY line_no`,
@@ -3079,6 +3311,7 @@ app.get('/api/cabinet/movements/:id', async (req, res, next) => {
     res.json({
       movement: movementCardView(movement),
       items: movement.lines.map(bufferItemView),
+      batches: movement.batchMeta || [],
     });
   } catch (error) {
     next(error);
@@ -3100,13 +3333,40 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
       throw httpError(400, 'Не переданы позиции задания');
     }
 
+    // Уточнённое сотрудником количество к возврату по конкретным партиям.
+    // Если оно передано, партия сразу уходит в awaiting_submission, и
+    // повторное подтверждение расхождения в карточке не требуется.
+    const rawBatches = Array.isArray(body.batches) ? body.batches : [];
+    const batchOverrides = new Map();
+    for (const raw of rawBatches) {
+      const batchId = parseId(raw && raw.batch_id);
+      if (!batchId) continue;
+      const qty = Number(raw && (raw.qty_counted ?? raw.qty));
+      if (!Number.isInteger(qty) || qty < 0) {
+        throw httpError(
+          400,
+          'Количество к возврату должно быть целым неотрицательным'
+        );
+      }
+      if (
+        raw.comment !== undefined &&
+        raw.comment !== null &&
+        typeof raw.comment !== 'string'
+      ) {
+        throw httpError(400, 'Комментарий сотрудника должен быть текстом');
+      }
+      const comment =
+        typeof raw.comment === 'string' ? raw.comment.trim().slice(0, 2000) : '';
+      batchOverrides.set(batchId, { qty, comment });
+    }
+
     const client = await pool.connect();
     let number = null;
     try {
       await client.query('BEGIN');
 
       const { rows } = await client.query(
-        `SELECT id, number, task_status, completed_at
+        `SELECT id, number, facility_id, employee_name, task_status, completed_at
          FROM return_movement
          WHERE id = $1
          FOR UPDATE`,
@@ -3121,11 +3381,68 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
       }
 
       await saveMovementActuals(client, id, rawItems);
+
+      // Считаем итоги по каждой партии через все места хранения задания.
+      // Ручное подтверждение нужно только при излишке, нулевом остатке или
+      // сомнении ИИ; обычная недостача сразу уходит в ожидание отправки.
+      const { stats } = await loadMovementBatchStats(client, id);
+      const statusByBatch = computeMovementBatchStatuses(stats);
+
+      // Исполнитель: сотрудник кабинета, внёсший результаты вручную. Если он
+      // указан в запросе — берём его, иначе автора задания.
+      const employeeName =
+        typeof body.employee_name === 'string'
+          ? body.employee_name.trim().slice(0, 120)
+          : '';
+      const executorName = employeeName || movement.employee_name || '';
+      const updatedBy = executorName || 'Ручной подсчёт';
+      const executorStaff = await resolveStaff(movement.facility_id, executorName);
+
+      await applyMovementBatchStatuses(
+        client,
+        stats,
+        statusByBatch,
+        movement.facility_id,
+        updatedBy
+      );
+      await syncMovementBatchCounts(
+        client,
+        stats,
+        updatedBy,
+        movement.facility_id
+      );
+
+      // Уточнённое сотрудником количество к возврату применяем поверх
+      // автоматического расчёта: партия уходит в awaiting_submission.
+      if (batchOverrides.size) {
+        const overrides = [];
+        for (const [batchId, value] of batchOverrides) {
+          if (!stats.has(Number(batchId))) {
+            throw httpError(400, 'Партия не входит в это задание');
+          }
+          overrides.push({ batchId, qty: value.qty, comment: value.comment });
+        }
+        await applyMovementBatchOverrides(
+          client,
+          movement.facility_id,
+          updatedBy,
+          overrides,
+          stats
+        );
+      }
+
       await client.query(
         `UPDATE return_movement
-         SET task_status = 'completed', completed_at = now()
+         SET task_status = 'completed', completed_at = now(),
+             completed_manually = TRUE,
+             assigned_staff_id = COALESCE(assigned_staff_id, $2),
+             assigned_at = COALESCE(assigned_at, now()),
+             confirmed_at = CASE
+               WHEN $3 THEN now()
+               ELSE confirmed_at
+             END
          WHERE id = $1`,
-        [id]
+        [id, executorStaff ? executorStaff.id : null, batchOverrides.size > 0]
       );
       number = movement.number;
 
@@ -3137,13 +3454,164 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
       client.release();
     }
 
-    dispatchBufferMovement(id);
-
     res.json({ ok: true, movement_id: id, number });
   } catch (error) {
     next(error);
   }
 });
+
+// Быстрое решение сотрудника по партии, ожидающей подтверждения:
+// принять факт, оставить план или указать своё количество. Значение
+// записывается в batch_count, партия уходит в awaiting_submission.
+app.post(
+  '/api/cabinet/movements/:id/batches/:batchId/confirm',
+  async (req, res, next) => {
+    try {
+      const id = parseId(req.params.id);
+      const batchId = parseId(req.params.batchId);
+      if (!id || !batchId) {
+        throw httpError(400, 'Некорректный номер задания или партии');
+      }
+
+      const body = req.body || {};
+      const mode = String(body.mode || 'actual');
+      if (!['actual', 'planned', 'custom'].includes(mode)) {
+        throw httpError(400, 'Неизвестный режим подтверждения');
+      }
+
+      const client = await pool.connect();
+      let result;
+      try {
+        await client.query('BEGIN');
+
+        const { rows: movementRows } = await client.query(
+          `SELECT id, number, facility_id, employee_name, task_status
+           FROM return_movement
+           WHERE id = $1
+           FOR UPDATE`,
+          [id]
+        );
+        const movement = movementRows[0];
+        if (!movement) {
+          throw httpError(404, 'Задание не найдено');
+        }
+
+        const { stats } = await loadMovementBatchStats(client, id);
+        const stat = stats.get(Number(batchId));
+        if (!stat) {
+          throw httpError(400, 'Партия не входит в это задание');
+        }
+
+        const { rows: batchRows } = await client.query(
+          `SELECT id, facility_id, qty_received
+           FROM stock_batch
+           WHERE id = $1`,
+          [batchId]
+        );
+        const batch = batchRows[0];
+        if (!batch || Number(batch.facility_id) !== Number(movement.facility_id)) {
+          throw httpError(400, 'Партия не относится к магазину задания');
+        }
+
+        let qty;
+        if (mode === 'actual') {
+          qty = stat.totalActualQty;
+        } else if (mode === 'planned') {
+          qty = stat.totalPlannedQty;
+        } else {
+          qty = Number(body.qty);
+          if (!Number.isInteger(qty) || qty < 0) {
+            throw httpError(
+              400,
+              'Количество должно быть целым неотрицательным'
+            );
+          }
+        }
+
+        // Количество к возврату не может превышать плановый остаток партии.
+        const plannedQty = Math.max(0, Math.trunc(Number(stat.totalPlannedQty) || 0));
+        const qtyCounted = Math.min(Math.max(Math.trunc(qty), 0), plannedQty);
+
+        if (
+          body.comment !== undefined &&
+          body.comment !== null &&
+          typeof body.comment !== 'string'
+        ) {
+          throw httpError(400, 'Комментарий сотрудника должен быть текстом');
+        }
+        const comment =
+          typeof body.comment === 'string'
+            ? body.comment.trim().slice(0, 2000)
+            : '';
+
+        const employeeName =
+          typeof body.employee_name === 'string'
+            ? body.employee_name.trim().slice(0, 120)
+            : '';
+        const updatedBy =
+          employeeName || movement.employee_name || 'Сотрудник магазина';
+        const executorStaff = await resolveStaff(
+          movement.facility_id,
+          employeeName
+        );
+
+        await client.query(
+          `INSERT INTO batch_count
+             (batch_id, facility_id, qty_counted, counted_by, comment)
+           VALUES ($1, $2, $3, $4, NULLIF($5, ''))
+           ON CONFLICT (batch_id) DO UPDATE SET
+             facility_id = EXCLUDED.facility_id,
+             qty_counted = EXCLUDED.qty_counted,
+             counted_by = EXCLUDED.counted_by,
+             comment = EXCLUDED.comment,
+             counted_at = now()`,
+          [batchId, movement.facility_id, qtyCounted, updatedBy, comment]
+        );
+
+        await client.query(
+          `INSERT INTO batch_status
+             (batch_id, facility_id, status, updated_by)
+           VALUES ($1, $2, 'awaiting_submission', $3)
+           ON CONFLICT (batch_id) DO UPDATE SET
+             facility_id = EXCLUDED.facility_id,
+             status = EXCLUDED.status,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = now()`,
+          [batchId, movement.facility_id, updatedBy]
+        );
+
+        // Фиксируем момент подтверждения расхождения и исполнителя задания.
+        await client.query(
+          `UPDATE return_movement
+           SET confirmed_at = now(),
+               assigned_staff_id = COALESCE(assigned_staff_id, $2),
+               assigned_at = COALESCE(assigned_at, now())
+           WHERE id = $1`,
+          [id, executorStaff ? executorStaff.id : null]
+        );
+
+        await client.query('COMMIT');
+        result = {
+          ok: true,
+          movement_id: id,
+          batch_id: batchId,
+          qty_counted: qtyCounted,
+          status: 'awaiting_submission',
+          status_label: statusLabel('awaiting_submission'),
+        };
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 // Повторная отправка завершённого задания на проверку агенту: пригодится,
 // когда вебхук подключили позже или первый вызов не дошёл.
@@ -3155,7 +3623,7 @@ app.post('/api/cabinet/movements/:id/recheck', async (req, res, next) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT id, number, completed_at, audit_at
+      `SELECT id, number, completed_at, audit_at, completed_manually
        FROM return_movement
        WHERE id = $1`,
       [id]
@@ -3163,6 +3631,13 @@ app.post('/api/cabinet/movements/:id/recheck', async (req, res, next) => {
     const movement = rows[0];
     if (!movement) {
       throw httpError(404, 'Задание не найдено');
+    }
+    if (movement.completed_manually) {
+      throw httpError(
+        400,
+        'Задание подсчитано вручную — проверка ИИ-контролёром не предусмотрена',
+        'MANUAL_COMPLETION'
+      );
     }
     if (!movement.completed_at) {
       throw httpError(409, 'Сначала завершите подсчёт', 'NOT_COMPLETED');
@@ -3598,7 +4073,12 @@ async function loadSupplierReturnDetail(id) {
        r.created_at,
        r.status,
        r.decided_at,
+       r.decided_by_name,
+       r.decided_by_contact,
        r.supplier_id,
+       sup.contact_person AS supplier_contact_person,
+       sup.phone AS supplier_phone,
+       sup.email AS supplier_email,
        r.shipping_method,
        r.total_sku,
        r.total_qty,
@@ -3621,6 +4101,7 @@ async function loadSupplierReturnDetail(id) {
      FROM supplier_return_request r
      JOIN facility f ON f.id = r.facility_id
      JOIN facility sf ON sf.id = r.shipping_facility_id
+     LEFT JOIN supplier sup ON sup.id = r.supplier_id
      ${BASIS_DOCUMENT_LATERAL}
      LEFT JOIN LATERAL (
        SELECT i.agreement_id, a.number AS agreement_number,
@@ -3866,6 +4347,13 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
     return next(httpError(400, 'Не передано решение ни по одной позиции'));
   }
 
+  // Сотрудник поставщика, принявший решение. Портал поставщика передаёт его
+  // из поля входа; если имя не указано — подставим контактное лицо поставщика.
+  const employeeName =
+    typeof req.body.employee_name === 'string'
+      ? req.body.employee_name.trim().slice(0, 160)
+      : '';
+
   const decisions = new Map();
 
   for (const raw of rawItems) {
@@ -3932,7 +4420,7 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
     await client.query('BEGIN');
 
     const { rows: requestRows } = await client.query(
-      `SELECT id, status
+      `SELECT id, status, supplier_id
        FROM supplier_return_request
        WHERE id = $1
        FOR UPDATE`,
@@ -3946,6 +4434,17 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
     if (request.status !== 'pending') {
       throw httpError(409, 'Заявка уже обработана. Решение нельзя изменить.');
     }
+
+    const { rows: supplierRows } = await client.query(
+      `SELECT contact_person, phone, email
+       FROM supplier
+       WHERE id = $1`,
+      [request.supplier_id]
+    );
+    const supplier = supplierRows[0] || {};
+    const decidedByName = employeeName || supplier.contact_person || null;
+    const decidedByContact =
+      [supplier.phone, supplier.email].filter(Boolean).join(' · ') || null;
 
     const { rows: itemRows } = await client.query(
       `SELECT i.id, i.batch_id, i.qty, i.qty_approved, i.qty_change_comment,
@@ -3979,9 +4478,15 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
     // Если поставщик уменьшил количество до нуля, позиция считается
     // не согласованной. Причина изменения количества становится
     // комментарием к отказу, а в справочнике используется «Другая причина».
+    // Важно: NULL в qty_approved означает «количество не меняли» — это не ноль,
+    // поэтому приведение Number(null) === 0 нельзя использовать для проверки.
     for (const [itemId, decision] of decisions) {
       const row = itemById.get(String(itemId));
-      if (!row || Number(row.qty_approved) !== 0) continue;
+      const approvedQty =
+        row && row.qty_approved !== null && row.qty_approved !== undefined
+          ? Number(row.qty_approved)
+          : null;
+      if (approvedQty !== 0) continue;
 
       if (decision.decision === 'approved') {
         decision.decision = 'rejected';
@@ -4105,9 +4610,11 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
 
     await client.query(
       `UPDATE supplier_return_request
-       SET status = $2, decided_at = now()
+       SET status = $2, decided_at = now(),
+           decided_by_name = COALESCE($3, decided_by_name),
+           decided_by_contact = COALESCE($4, decided_by_contact)
        WHERE id = $1`,
-      [id, status]
+      [id, status, decidedByName, decidedByContact]
     );
 
     await client.query('COMMIT');

@@ -1,0 +1,396 @@
+// Расчёт плановых и фактических количеств по каждой партии задания на
+// перемещение. Одна партия может встречаться в нескольких местах хранения,
+// поэтому итог по batch_id всегда собирается суммированием всех локаций,
+// а не выбором одной строки задания.
+
+function toInt(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.trunc(number) : 0;
+}
+
+function normalizeBatchIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const result = [];
+  for (const value of raw) {
+    const id = Number(value);
+    if (Number.isInteger(id) && id > 0 && !result.includes(id)) {
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+// Делит итог по устаревшей строке на несколько партий, чтобы не записать
+// одно и то же количество каждой из них. Для актуальных строк supplier
+// всегда привязана ровно к одной партии, и деление не используется.
+function splitEven(total, count) {
+  if (count <= 0) return [];
+  const base = Math.trunc(total / count);
+  const remainder = total - base * count;
+  return Array.from({ length: count }, (_, index) =>
+    index === 0 ? base + remainder : base
+  );
+}
+
+function aggregateMovementBatchStats(items, suppliers) {
+  const stats = new Map();
+  const itemById = new Map();
+
+  function getStat(batchId) {
+    const id = Number(batchId);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    let stat = stats.get(id);
+    if (!stat) {
+      stat = {
+        batchId: id,
+        totalPlannedQty: 0,
+        totalActualQty: 0,
+        totalVerifiedQty: 0,
+        locations: new Map(),
+        itemIds: new Set(),
+      };
+      stats.set(id, stat);
+    }
+    return stat;
+  }
+
+  function getLocation(stat, itemId) {
+    const key = String(itemId);
+    let location = stat.locations.get(key);
+    if (!location) {
+      location = { itemId: key, plannedQty: 0, actualQty: 0 };
+      stat.locations.set(key, location);
+    }
+    return location;
+  }
+
+  for (const item of items || []) {
+    const itemId = item.id ?? item.item_id;
+    if (itemId === null || itemId === undefined) continue;
+    itemById.set(String(itemId), item);
+
+    for (const batchId of normalizeBatchIds(item.batch_ids)) {
+      const stat = getStat(batchId);
+      if (!stat) continue;
+      stat.itemIds.add(String(itemId));
+      getLocation(stat, itemId);
+    }
+    if (
+      item.batch_id !== null &&
+      item.batch_id !== undefined &&
+      item.batch_id !== ''
+    ) {
+      const stat = getStat(item.batch_id);
+      if (stat) {
+        stat.itemIds.add(String(itemId));
+        getLocation(stat, itemId);
+      }
+    }
+  }
+
+  const suppliersByItem = new Map();
+  for (const supplier of suppliers || []) {
+    const key = String(supplier.item_id);
+    if (!suppliersByItem.has(key)) suppliersByItem.set(key, []);
+    suppliersByItem.get(key).push(supplier);
+  }
+
+  function addToItem(itemId, item, batchIds, planned, actual, verified) {
+    if (!batchIds.length) return;
+    const plans =
+      batchIds.length === 1 ? [planned] : splitEven(planned, batchIds.length);
+    const actuals =
+      batchIds.length === 1 ? [actual] : splitEven(actual, batchIds.length);
+    const verifieds =
+      batchIds.length === 1
+        ? [verified]
+        : splitEven(verified, batchIds.length);
+    batchIds.forEach((batchId, index) => {
+      const stat = getStat(batchId);
+      if (!stat) return;
+      stat.itemIds.add(String(itemId));
+      const location = getLocation(stat, itemId);
+      location.plannedQty += plans[index];
+      location.actualQty += actuals[index];
+      stat.totalVerifiedQty += verifieds[index];
+    });
+  }
+
+  for (const [itemKey, item] of itemById) {
+    const itemId = item.id ?? item.item_id;
+    const itemSuppliers = suppliersByItem.get(itemKey) || [];
+    const fallbackBatchIds = normalizeBatchIds(item.batch_ids);
+
+    if (itemSuppliers.length) {
+      for (const supplier of itemSuppliers) {
+        const planned = toInt(
+          supplier.plan_qty !== undefined
+            ? supplier.plan_qty
+            : supplier.planned_qty
+        );
+        const actualRaw = supplier.actual_qty;
+        const actual =
+          actualRaw === null || actualRaw === undefined
+            ? 0
+            : toInt(actualRaw);
+        const verifiedRaw =
+          supplier.verified_qty === null || supplier.verified_qty === undefined
+            ? actual
+            : toInt(supplier.verified_qty);
+        let batchIds = normalizeBatchIds(supplier.batch_ids);
+        if (!batchIds.length) batchIds = fallbackBatchIds;
+        addToItem(itemId, item, batchIds, planned, actual, verifiedRaw);
+      }
+      continue;
+    }
+
+    // Задания, созданные до появления разбивки по поставщикам.
+    let batchIds = fallbackBatchIds;
+    if (!batchIds.length && item.batch_id !== null && item.batch_id !== undefined) {
+      batchIds = normalizeBatchIds([item.batch_id]);
+    }
+    const planned = toInt(
+      item.plan_qty !== undefined ? item.plan_qty : item.planned_qty
+    );
+    const actualRaw =
+      item.warehouse_actual_qty !== undefined
+        ? item.warehouse_actual_qty
+        : item.actual_qty;
+    const actual =
+      actualRaw === null || actualRaw === undefined ? 0 : toInt(actualRaw);
+    const verifiedRaw =
+      item.verified_qty === null || item.verified_qty === undefined
+        ? actual
+        : toInt(item.verified_qty);
+    addToItem(itemId, item, batchIds, planned, actual, verifiedRaw);
+  }
+
+  for (const stat of stats.values()) {
+    let planned = 0;
+    let actual = 0;
+    for (const location of stat.locations.values()) {
+      planned += location.plannedQty;
+      actual += location.actualQty;
+    }
+    stat.totalPlannedQty = planned;
+    stat.totalActualQty = actual;
+  }
+
+  return stats;
+}
+
+async function loadMovementBatchStats(queryable, movementId) {
+  const [itemsResult, suppliersResult] = await Promise.all([
+    queryable.query(
+      `SELECT id, batch_ids, plan_qty, warehouse_actual_qty, verified_qty
+       FROM return_movement_item
+       WHERE movement_id = $1
+       ORDER BY line_no, id`,
+      [movementId]
+    ),
+    queryable.query(
+      `SELECT id, item_id, batch_ids, plan_qty, actual_qty, verified_qty
+       FROM return_movement_item_supplier
+       WHERE movement_id = $1
+       ORDER BY id`,
+      [movementId]
+    ),
+  ]);
+
+  const items = itemsResult.rows;
+  const suppliers = suppliersResult.rows;
+  return {
+    items,
+    suppliers,
+    stats: aggregateMovementBatchStats(items, suppliers),
+  };
+}
+
+// Гибридное правило статусов по партии. Ручное подтверждение нужно только
+// в трёх случаях:
+//   1) излишек — суммарный факт больше плана;
+//   2) нулевой остаток — суммарный факт равен нулю;
+//   3) сомнения ИИ — по локациям партии пришёл requires_manual_check
+//      или reason = 'typo_suspected'.
+// Обычная недостача и вычет брака при уверенном ответе ИИ сразу уходят
+// в awaiting_submission, чтобы сотрудник мог отправить партию поставщику.
+function computeMovementBatchStatuses(stats, doubtItemIds) {
+  const doubts =
+    doubtItemIds instanceof Set
+      ? new Set([...doubtItemIds].map((id) => String(id)))
+      : new Set((doubtItemIds || []).map((id) => String(id)));
+
+  const statuses = new Map();
+  for (const [batchId, stat] of stats) {
+    let hasAiDoubt = false;
+    if (doubts.size) {
+      for (const itemId of stat.itemIds) {
+        if (doubts.has(String(itemId))) {
+          hasAiDoubt = true;
+          break;
+        }
+      }
+    }
+
+    const needsConfirmation =
+      stat.totalActualQty > stat.totalPlannedQty ||
+      stat.totalActualQty === 0 ||
+      hasAiDoubt;
+
+    statuses.set(
+      batchId,
+      needsConfirmation ? 'awaiting_confirmation' : 'awaiting_submission'
+    );
+  }
+  return statuses;
+}
+
+async function applyMovementBatchStatuses(
+  queryable,
+  stats,
+  statusByBatch,
+  facilityId,
+  updatedBy
+) {
+  const batchIds = [];
+  const statuses = [];
+  for (const [batchId, status] of statusByBatch) {
+    if (!stats.has(Number(batchId))) continue;
+    batchIds.push(Number(batchId));
+    statuses.push(status);
+  }
+  if (!batchIds.length) return;
+
+  await queryable.query(
+    `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
+     SELECT v.batch_id, $3, v.status, NULLIF($4, '')
+     FROM unnest($1::bigint[], $2::text[]) AS v(batch_id, status)
+     JOIN stock_batch b ON b.id = v.batch_id
+     WHERE b.facility_id = $3
+     ON CONFLICT (batch_id) DO UPDATE SET
+       facility_id = EXCLUDED.facility_id,
+       status = EXCLUDED.status,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = now()`,
+    [batchIds, statuses, facilityId, updatedBy || '']
+  );
+}
+
+// В batch_count.qty_counted пишем подтверждённое количество
+// (verified_qty, а при его отсутствии — total_actual_qty), не выше
+// документального количества партии qty_received.
+async function syncMovementBatchCounts(
+  queryable,
+  stats,
+  updatedBy,
+  facilityId
+) {
+  const batchIds = [];
+  const qtys = [];
+  for (const [batchId, stat] of stats) {
+    batchIds.push(Number(batchId));
+    qtys.push(toInt(stat.totalVerifiedQty));
+  }
+  if (!batchIds.length) return;
+
+  await queryable.query(
+    `INSERT INTO batch_count (batch_id, facility_id, qty_counted, counted_by)
+     SELECT v.batch_id, b.facility_id,
+            LEAST(GREATEST(v.qty_counted, 0), b.qty_received),
+            NULLIF($3, '')
+     FROM unnest($1::bigint[], $2::int[]) AS v(batch_id, qty_counted)
+     JOIN stock_batch b ON b.id = v.batch_id
+     WHERE b.facility_id = $4
+     ON CONFLICT (batch_id) DO UPDATE SET
+       facility_id = EXCLUDED.facility_id,
+       qty_counted = EXCLUDED.qty_counted,
+       counted_by = EXCLUDED.counted_by,
+       counted_at = now()`,
+    [batchIds, qtys, updatedBy || '', facilityId]
+  );
+}
+
+// Сотрудник магазина при ручном вводе результатов уточняет итоговое
+// количество к возврату по партии. Такое количество пишем в batch_count, а
+// партию переводим в awaiting_submission — повторное подтверждение расхождения
+// в карточке уже не требуется.
+//
+// Количество к возврату жёстко ограничено плановым остатком партии
+// (totalPlannedQty). Всё, что выявлено сверх плана, в возврат не заявляется —
+// излишки фиксируются в акте пересчёта отдельно.
+async function applyMovementBatchOverrides(
+  queryable,
+  facilityId,
+  updatedBy,
+  overrides,
+  stats
+) {
+  const batchIds = [];
+  const qtys = [];
+  const comments = [];
+  const entries = Array.isArray(overrides)
+    ? overrides
+    : [...((overrides && overrides.entries) || [])].map(([batchId, value]) =>
+        value && typeof value === 'object'
+          ? { batchId, qty: value.qty, comment: value.comment }
+          : { batchId, qty: value }
+      );
+
+  for (const entry of entries) {
+    const batchId = Number(entry && entry.batchId);
+    if (!Number.isInteger(batchId) || batchId <= 0) continue;
+    const stat = stats ? stats.get(batchId) : null;
+    const planned = stat ? Math.max(0, toInt(stat.totalPlannedQty)) : null;
+    let qty = Math.max(0, toInt(entry && entry.qty));
+    if (planned !== null && qty > planned) qty = planned;
+    batchIds.push(batchId);
+    qtys.push(qty);
+    comments.push(
+      typeof (entry && entry.comment) === 'string'
+        ? entry.comment.trim().slice(0, 2000)
+        : ''
+    );
+  }
+  if (!batchIds.length) return;
+
+  await queryable.query(
+    `INSERT INTO batch_count
+       (batch_id, facility_id, qty_counted, counted_by, comment)
+     SELECT v.batch_id, b.facility_id, v.qty_counted, NULLIF($3, ''),
+            NULLIF(v.comment, '')
+     FROM unnest($1::bigint[], $2::int[], $5::text[])
+          AS v(batch_id, qty_counted, comment)
+     JOIN stock_batch b ON b.id = v.batch_id
+     WHERE b.facility_id = $4
+     ON CONFLICT (batch_id) DO UPDATE SET
+       facility_id = EXCLUDED.facility_id,
+       qty_counted = EXCLUDED.qty_counted,
+       counted_by = EXCLUDED.counted_by,
+       comment = EXCLUDED.comment,
+       counted_at = now()`,
+    [batchIds, qtys, updatedBy || '', facilityId, comments]
+  );
+
+  await queryable.query(
+    `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
+     SELECT v.batch_id, $2, 'awaiting_submission', NULLIF($3, '')
+     FROM unnest($1::bigint[]) AS v(batch_id)
+     JOIN stock_batch b ON b.id = v.batch_id
+     WHERE b.facility_id = $2
+     ON CONFLICT (batch_id) DO UPDATE SET
+       facility_id = EXCLUDED.facility_id,
+       status = EXCLUDED.status,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = now()`,
+    [batchIds, facilityId, updatedBy || '']
+  );
+}
+
+module.exports = {
+  aggregateMovementBatchStats,
+  loadMovementBatchStats,
+  computeMovementBatchStatuses,
+  applyMovementBatchStatuses,
+  syncMovementBatchCounts,
+  applyMovementBatchOverrides,
+};

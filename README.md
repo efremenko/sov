@@ -99,7 +99,11 @@ docker compose ps
 │   ├── 022_buffer_audit.sql # сотрудники, magic link и проверка ИИ-агентом
 │   ├── 023_movement_lookup.sql # индексы поиска задания по партиям и магазину
 │   ├── 024_short_document_numbers.sql # единый формат номеров NN-XXXXXX
-│   └── 025_movement_suppliers.sql # разбивка позиции задания по поставщикам
+│   ├── 025_movement_suppliers.sql # разбивка позиции задания по поставщикам
+│   ├── 026_movement_assignment_manual.sql # исполнитель magic link и ручной подсчёт
+│   ├── 027_movement_supplier_batch_rows.sql # строка поставщика относится к одной партии
+│   ├── 028_movement_item_manual_check.sql # флаг ручной проверки по позиции задания
+│   └── 029_return_confirmation.sql # комментарий к возврату, подтверждение и сотрудник поставщика
 └── scripts/
     ├── psql.sh              # вход в psql
     ├── reset.sh             # пересоздание базы с нуля
@@ -471,9 +475,10 @@ API кабинета:
 2. переводит выбранные позиции в статус «Уточнение стока» — только при
    фактической отправке (magic link или письмо); скачивание и печать PDF
    статус не меняют;
-3. отправляет ссылку на общий адрес смены магазина `sklad@local.test`
-   (один адрес на все магазины) и показывает её в кабинете, чтобы её можно
-   было скопировать и передать логисту вручную;
+3. отправляет ссылку на общий адрес смены магазина (по умолчанию
+   `sklad@local.test`, переопределяется `DEFAULT_WAREHOUSE_EMAIL`) и
+   показывает её в кабинете, чтобы её можно было скопировать и передать
+   логисту вручную;
 4. добавляет номер задания в колонку **«Задание на перемещение»** таблицы
    позиций кабинета. Колонка открывает карточку задания (см. ниже).
 
@@ -543,7 +548,7 @@ API кабинета:
 - входящий POST на `/api/integrations/buffer-audit/callback`:
   `{ task_id, analysis: { has_discrepancies, requires_manual_check,
   summary_for_mtz, items_analysis[] } }`, где элемент — `{ item_id, sku,
-  verified_qty, reason, note }`;
+  verified_qty, reason, requires_manual_check, note }`;
 - коды `reason`: `none`, `shortage`, `damaged_packaging`, `defect`,
   `typo_suspected`, `other`.
 
@@ -552,13 +557,26 @@ API кабинета:
 а введённые данные сохраняются. Повторный callback идемпотентен (поле
 `return_movement.audit_at`).
 
-После callback:
+После callback действует гибридное правило. Партия получает статус «Ожидает
+подтверждения» (`awaiting_confirmation`) только если:
 
-- позиции с `reason == 'none'` и `requires_manual_check == false` получают
-  статус «Ожидает отправки на согласование поставщику»
-  (`awaiting_submission`);
-- остальные позиции — «Ожидает подтверждения» (`awaiting_confirmation`)
-  и ждут ручного подтверждения остатков и завершения уточнения.
+- суммарный факт по партии больше плана (излишек);
+- суммарный факт равен нулю;
+- по любой локации партии ИИ указал `requires_manual_check: true` или
+  `reason: 'typo_suspected'`.
+
+Во всех остальных случаях, включая обычную недостачу и вычет брака при
+уверенном ответе ИИ, партия сразу получает `awaiting_submission`, а в
+`batch_count.qty_counted` записывается подтверждённое количество
+(`verified_qty`, при его отсутствии — суммарный факт) в пределах
+`qty_received`. В карточке задания такие строки всё равно подсвечиваются,
+чтобы сотрудник видел причину уменьшения количества.
+
+То же правило применяется при ручном завершении подсчёта
+(`POST /api/cabinet/movements/:id/complete`). Для партий в
+`awaiting_confirmation` в карточке доступна панель быстрого решения:
+«Принять факт», «Оставить по плану» или своё количество. Решение пишется в
+`batch_count` и переводит партию в `awaiting_submission`.
 
 Справочник сотрудников — лёгкая таблица `staff` (`id`, `facility_id`,
 `full_name`, `email`, `role`). Она даёт `mtz_email` для контракта и
@@ -571,7 +589,9 @@ API кабинета:
   сценарий и отвечает на `callback_url` тем же секретом);
 - `BUFFER_AGENT_SECRET` — общий секрет для `X-Webhook-Secret`;
 - `APP_BASE_URL` — базовый URL приложения для генерации magic link и
-  `callback_url` (по умолчанию `http://localhost:3000`).
+  `callback_url` (по умолчанию `http://localhost:3000`);
+- `DEFAULT_WAREHOUSE_EMAIL` — адрес смены магазина для magic link
+  (по умолчанию `sklad@local.test`).
 
 > Облачный n8n не может вызвать `localhost`: для реального цикла нужен
 > публичный `APP_BASE_URL` (домен или туннель, например ngrok). Workflow n8n
@@ -583,13 +603,24 @@ API:
 - `POST /api/cabinet/movement/magic-link` — создать задание и отправить ссылку;
 - `POST /api/cabinet/movement/email` / `pdf` — отправить или скачать бланк;
 - `GET /api/cabinet/movements/:id` — карточка задания (шапка, позиции, резюме);
-- `POST /api/cabinet/movements/:id/complete` — ручное завершение подсчёта;
-- `POST /api/cabinet/movements/:id/recheck` — повторная проверка ИИ-агентом;
+- `POST /api/cabinet/movements/:id/complete` — ручное завершение подсчёта
+  (без ИИ-проверки, `completed_manually = true`);
+- `POST /api/cabinet/movements/:id/recheck` — повторная проверка ИИ-агентом
+  (недоступна для ручного завершения);
 - `GET /api/cabinet/movements/:id/pdf?refresh=1` — актуальный бланк;
 - `GET /api/cabinet/staff?facility=ID` — сотрудники магазина;
 - `GET /api/public/buffer-tasks/:token` — данные задания для страницы логиста;
-- `POST /api/public/buffer-tasks/:token/submit` — внести фактические остатки;
-- `POST /api/integrations/buffer-audit/callback` — callback ИИ-агента.
+  при `?staff_id=ID` (или заголовке `X-Staff-Id`) закрепляет задание за
+  сотрудником, без параметра отдаёт `requires_staff_selection` со списком;
+- `POST /api/public/buffer-tasks/:token/submit` — внести фактические остатки
+  (только для закреплённого сотрудника);
+- `POST /api/integrations/buffer-audit/callback` — callback ИИ-агента;
+  статус каждой партии определяется индивидуально по сумме всех локаций,
+  автоматической отправке подлежат все случаи кроме излишка, нулевого
+  остатка и сомнений ИИ;
+- `POST /api/cabinet/movements/:id/batches/:batchId/confirm` — быстрое
+  решение по партии из карточки: `{ mode: 'actual' | 'planned' | 'custom',
+  qty? }`; пишет `batch_count` и переводит партию в `awaiting_submission`.
 
 Для локальной проверки полного цикла есть мок агента:
 
@@ -917,12 +948,35 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 ```
 
 > Init-скрипты выполняются только при создании пустого тома `pgdata`.
-> Изменения в `001_schema.sql`–`025_movement_suppliers.sql` применяются после
-> `reset.sh`. К уже работающей базе новые миграции (например,
-> `025_movement_suppliers.sql`) применяются вручную:
-> `docker compose exec -T postgres psql -U sov -d sov < db/init/025_movement_suppliers.sql`
-> Миграция выполняется однократно: файл заворачивает изменения в транзакцию
-> и рассчитан на первый запуск.
+> Изменения в `001_schema.sql`–`029_return_confirmation.sql` применяются
+> после `reset.sh`.
+>
+> **Продакшн.** Миграции на сервере применяются автоматически при деплое:
+> GitHub Actions (`.github/workflows/deploy.yml`) при пуше в `main` заходит по
+> SSH в `/opt/sov`, делает `git pull`, накатывает ещё не применённые файлы из
+> `db/init/` (начиная с `026`, с учётом таблицы `applied_migrations`) и
+> пересобирает контейнеры. Базовые миграции `001`–`025` при первом запуске
+> помечаются как уже применённые.
+>
+> **Локально/вручную** новые миграции к работающей базе накатываются так
+> (файлы идемпотентны — повторный запуск безопасен):
+> `docker compose exec -T postgres psql -U sov -d sov < db/init/029_return_confirmation.sql`
+
+## Деплой на продакшн (Masterhost VPS)
+
+Автодеплой настроен через GitHub Actions: `.github/workflows/deploy.yml`
+запускается при пуше в `main` (или вручную — `workflow_dispatch`) и по SSH
+обновляет код в `/opt/sov`, применяет новые SQL-миграции и пересобирает
+контейнеры (`docker-compose.prod.yml`).
+
+В настройках репозитория (Settings → Secrets and variables → Actions) должны
+быть заданы секреты:
+
+- `VPS_HOST` — IP или домен сервера (пользователь `root`);
+- `VPS_SSH_KEY` — приватный SSH-ключ для входа на сервер.
+
+На сервере в `/opt/sov` должен быть клонирован репозиторий и заполнен `.env`
+(см. `.env.example`).
 
 ## Следующие этапы
 

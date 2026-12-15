@@ -9,7 +9,38 @@ const state = {
   task: null,
   items: [],
   readOnly: false,
+  staffId: null,
+  staffList: [],
 };
+
+const STAFF_KEY = `sov:buffer-task:${token}:staff_id`;
+
+function getSavedStaffId() {
+  try {
+    const value = localStorage.getItem(STAFF_KEY);
+    return value ? Number(value) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function saveStaffId(id) {
+  try {
+    localStorage.setItem(STAFF_KEY, String(id));
+  } catch (error) {
+    // приватный режим — работаем без сохранения
+  }
+}
+
+function clearSavedStaffId() {
+  try {
+    localStorage.removeItem(STAFF_KEY);
+  } catch (error) {
+    // ignore
+  }
+}
+
+state.staffId = getSavedStaffId();
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', {
   day: '2-digit',
@@ -61,15 +92,74 @@ function showState(title, text) {
   $('state-text').textContent = text;
   $('state-message').hidden = false;
   $('task-view').hidden = true;
+  const select = $('staff-select');
+  const blocked = $('staff-blocked');
+  if (select) select.hidden = true;
+  if (blocked) blocked.hidden = true;
 }
 
 function setLoading(isLoading) {
   document.body.classList.toggle('is-loading', Boolean(isLoading));
 }
 
-async function fetchTask() {
+function hideAllScreens() {
+  $('state-message').hidden = true;
+  $('task-view').hidden = true;
+  $('staff-select').hidden = true;
+  $('staff-blocked').hidden = true;
+}
+
+function renderStaffOptions(list, selectedId) {
+  const box = $('staff-select-list');
+  box.replaceChildren();
+  (list || []).forEach((person) => {
+    const label = createEl('label', 'staff-option');
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'staff-option';
+    radio.value = String(person.id);
+    radio.checked = String(person.id) === String(selectedId || '');
+    radio.addEventListener('change', () => {
+      const confirm = $('staff-select-confirm');
+      if (confirm) confirm.disabled = false;
+    });
+    const text = createEl('span', 'staff-option-text');
+    text.append(createEl('span', 'staff-option-name', person.full_name));
+    if (person.role) {
+      text.append(createEl('span', 'staff-option-role', person.role));
+    }
+    label.append(radio, text);
+    box.append(label);
+  });
+
+  return box;
+}
+
+function showStaffSelect(info) {
+  hideAllScreens();
+  state.staffList = Array.isArray(info.staff_list) ? info.staff_list : [];
+  $('staff-select').hidden = false;
+  $('staff-select-number').textContent = info.task_number
+    ? `№ ${info.task_number}`
+    : '';
+  const store = info.store_name || info.store_code || '';
+  $('staff-select-store').textContent = store;
+  renderStaffOptions(state.staffList, null);
+  $('staff-select-confirm').disabled = true;
+}
+
+function showStaffBlocked(data) {
+  hideAllScreens();
+  state.staffList = Array.isArray(data.staff_list) ? data.staff_list : [];
+  $('staff-blocked').hidden = false;
+  $('staff-blocked-text').textContent =
+    data.error || 'Задание уже взято в работу другим сотрудником.';
+}
+
+async function fetchTask(staffId) {
+  const query = staffId ? `?staff_id=${encodeURIComponent(staffId)}` : '';
   const response = await fetch(
-    `/api/public/buffer-tasks/${encodeURIComponent(token)}`,
+    `/api/public/buffer-tasks/${encodeURIComponent(token)}${query}`,
     { cache: 'no-store' }
   );
 
@@ -80,27 +170,56 @@ async function fetchTask() {
     // ignore
   }
 
-  if (!response.ok) {
-    if (response.status === 404) {
-      showState(
-        'Задание не найдено',
-        'Проверьте ссылку — возможно, она введена с ошибкой или задание удалено.'
-      );
-    } else if (response.status === 410) {
-      showState(
-        'Срок ссылки истёк',
-        'Ссылка действует 72 часа. Запросите новое задание у сотрудника магазина.'
-      );
+  if (response.ok) {
+    if (data && data.requires_staff_selection) {
+      showStaffSelect(data);
+      return null;
+    }
+    return data;
+  }
+
+  if (
+    response.status === 400 &&
+    data &&
+    data.code === 'INVALID_STAFF' &&
+    staffId
+  ) {
+    clearSavedStaffId();
+    state.staffId = null;
+    return fetchTask(null);
+  }
+
+  if (
+    response.status === 403 &&
+    data &&
+    (data.code === 'TASK_TAKEN' || data.code === 'NOT_ASSIGNED')
+  ) {
+    if (data.code === 'NOT_ASSIGNED') {
+      showStaffSelect(data);
     } else {
-      showState(
-        'Не удалось загрузить задание',
-        (data && data.error) || `Ошибка ${response.status}`
-      );
+      showStaffBlocked(data);
     }
     return null;
   }
 
-  return data;
+  if (response.status === 404) {
+    showState(
+      'Задание не найдено',
+      'Проверьте ссылку — возможно, она введена с ошибкой или задание удалено.'
+    );
+  } else if (response.status === 410) {
+    showState(
+      'Срок ссылки истёк',
+      'Ссылка действует 72 часа. Запросите новое задание у сотрудника магазина.'
+    );
+  } else {
+    hideAllScreens();
+    showState(
+      'Не удалось загрузить задание',
+      (data && data.error) || `Ошибка ${response.status}`
+    );
+  }
+  return null;
 }
 
 function makeStepper(target, onChange) {
@@ -176,6 +295,19 @@ function makeComment(target) {
   return area;
 }
 
+function syncOverState(container, actual, planned, area) {
+  const over =
+    Number.isInteger(actual) && Number(actual) > (Number(planned) || 0);
+  if (container) container.classList.toggle('is-over', over);
+  if (area) {
+    area.classList.toggle('is-required', over);
+    area.placeholder = over
+      ? 'Комментарий обязателен: факт больше плана'
+      : 'Комментарий склада (необязательно)';
+  }
+  return over;
+}
+
 function metaRow(label, value) {
   const row = createEl('div', 'meta-row');
   row.append(createEl('span', 'meta-label', label));
@@ -231,10 +363,15 @@ function renderSupplier(supplier, item, refreshTotal) {
 
   const qtyRow = createEl('div', 'qty-row');
   qtyRow.append(createEl('span', 'qty-label', 'Факт, шт.'));
-  const { wrap } = makeStepper(supplier, refreshTotal);
+  const { wrap, input } = makeStepper(supplier, refreshTotal);
+  const area = makeComment(supplier);
+  input.addEventListener('input', () => {
+    syncOverState(block, supplier.actual_qty, supplier.planned_qty, area);
+  });
+  syncOverState(block, supplier.actual_qty, supplier.planned_qty, area);
   qtyRow.append(wrap);
   block.append(qtyRow);
-  block.append(makeComment(supplier));
+  block.append(area);
 
   return block;
 }
@@ -297,12 +434,17 @@ function renderItem(item) {
     qtyRow.append(
       createEl('span', 'qty-label', 'Фактически перемещено в буфер, шт.')
     );
-    const { wrap } = makeStepper(item, () => {
+    const { wrap, input } = makeStepper(item, () => {
       total.textContent = `Итого факт: ${item.actual_qty} шт.`;
     });
+    const area = makeComment(item);
+    input.addEventListener('input', () => {
+      syncOverState(card, item.actual_qty, item.planned_qty, area);
+    });
+    syncOverState(card, item.actual_qty, item.planned_qty, area);
     qtyRow.append(wrap);
     card.append(qtyRow);
-    card.append(makeComment(item));
+    card.append(area);
     total.textContent = `Итого факт: ${item.actual_qty} шт.`;
     card.append(total);
   }
@@ -366,7 +508,7 @@ function groupByLocation(items) {
 }
 
 function renderTask() {
-  $('state-message').hidden = true;
+  hideAllScreens();
   $('task-view').hidden = false;
   $('task-number').textContent = `№ ${state.task.number}`;
   const storeCode = state.task.store_code || state.task.store_name || '—';
@@ -377,6 +519,10 @@ function renderTask() {
   $('task-expires').textContent = state.task.expires_at
     ? formatDate(state.task.expires_at)
     : '—';
+  const assigned = $('task-assigned');
+  if (assigned) {
+    assigned.textContent = state.task.assigned_staff_name || '—';
+  }
 
   renderAiSummary();
 
@@ -438,6 +584,29 @@ function openConfirm() {
     return;
   }
 
+  const overWithoutComment = state.items.some((item) => {
+    const suppliers = itemSuppliers(item);
+    if (suppliers.length) {
+      return suppliers.some(
+        (supplier) =>
+          Number.isInteger(supplier.actual_qty) &&
+          Number(supplier.actual_qty) > Number(supplier.planned_qty || 0) &&
+          !String(supplier.comment || '').trim()
+      );
+    }
+    return (
+      Number.isInteger(item.actual_qty) &&
+      Number(item.actual_qty) > Number(item.planned_qty || 0) &&
+      !String(item.comment || '').trim()
+    );
+  });
+  if (overWithoutComment) {
+    showError(
+      'Факт превышает план — заполните комментарий склада по этим позициям'
+    );
+    return;
+  }
+
   const list = $('confirm-list');
   list.replaceChildren();
 
@@ -486,7 +655,7 @@ function closeConfirm() {
 }
 
 async function reloadTask() {
-  const fresh = await fetchTask();
+  const fresh = await fetchTask(state.staffId);
   if (!fresh) return null;
   state.task = fresh.task;
   state.items = fresh.items;
@@ -511,7 +680,7 @@ function startPolling() {
   let attempts = 0;
   pollTimer = setInterval(async () => {
     attempts += 1;
-    const fresh = await fetchTask();
+    const fresh = await fetchTask(state.staffId);
     if (fresh) {
       state.task = fresh.task;
       state.items = fresh.items;
@@ -536,6 +705,7 @@ async function submit() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          staff_id: state.staffId,
           items: state.items.map((item) => {
             const suppliers = itemSuppliers(item);
             return {
@@ -563,6 +733,13 @@ async function submit() {
     }
 
     if (!response.ok) {
+      if (response.status === 403) {
+        closeConfirm();
+        showStaffBlocked(
+          data || { error: 'Задание уже взято в работу другим сотрудником.' }
+        );
+        return;
+      }
       if (response.status === 409) {
         closeConfirm();
         showState('Задание уже обработано', 'Данные по этой ссылке уже внесены.');
@@ -597,8 +774,27 @@ async function init() {
     return;
   }
 
+  $('submit').addEventListener('click', openConfirm);
+  $('confirm-cancel').addEventListener('click', closeConfirm);
+  $('confirm-close').addEventListener('click', closeConfirm);
+  $('confirm-submit').addEventListener('click', submit);
+  const refreshBtn = $('refresh');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', reloadTask);
+  }
+  $('staff-select-confirm').addEventListener('click', confirmStaffSelection);
+  $('staff-blocked-change').addEventListener('click', () => {
+    showStaffSelect({ staff_list: state.staffList });
+  });
+  $('confirm-modal').addEventListener('click', (event) => {
+    if (event.target === $('confirm-modal')) closeConfirm();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('confirm-modal').hidden) closeConfirm();
+  });
+
   setLoading(true);
-  const data = await fetchTask();
+  const data = await fetchTask(state.staffId);
   setLoading(false);
 
   if (!data) return;
@@ -608,21 +804,21 @@ async function init() {
   state.readOnly = Boolean(data.task.read_only);
 
   renderTask();
+}
 
-  $('submit').addEventListener('click', openConfirm);
-  $('confirm-cancel').addEventListener('click', closeConfirm);
-  $('confirm-close').addEventListener('click', closeConfirm);
-  $('confirm-submit').addEventListener('click', submit);
-  const refreshBtn = $('refresh');
-  if (refreshBtn) {
-    refreshBtn.addEventListener('click', reloadTask);
+async function confirmStaffSelection() {
+  const checked = document.querySelector(
+    'input[name="staff-option"]:checked'
+  );
+  if (!checked) {
+    showError('Выберите сотрудника из списка');
+    return;
   }
-  $('confirm-modal').addEventListener('click', (event) => {
-    if (event.target === $('confirm-modal')) closeConfirm();
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('confirm-modal').hidden) closeConfirm();
-  });
+  const id = Number(checked.value);
+  if (!Number.isInteger(id) || id <= 0) return;
+  state.staffId = id;
+  saveStaffId(id);
+  await reloadTask();
 }
 
 init();

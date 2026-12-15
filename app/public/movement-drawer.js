@@ -27,9 +27,13 @@
 
   const state = {
     activeId: null,
-    highlightBatchId: null,
+    // Объект выбранной партии: { batchId, supplyNumber, sku, productName }.
+    // Режим фокуса фильтрует всё задание по этой партии, а не по одной секции.
+    focus: null,
+    showAllInFocus: false,
     movement: null,
     items: [],
+    batches: [],
     editMode: false,
   };
 
@@ -58,6 +62,36 @@
 
   function discrepancyLabel(code) {
     return DISCREPANCY_LABELS[code] || DISCREPANCY_LABELS.other;
+  }
+
+  // Текст подсказки о жёстком лимите: к возврату поставщику нельзя заявить
+  // больше планового остатка по партии. Выявленные излишки в возврат не идут.
+  function plannedCapHint(planned) {
+    return (
+      'К возврату поставщику можно заявить не более планового остатка по партии ' +
+      `(${formatNumber(planned)} шт.). Выявленные излишки фиксируются в акте ` +
+      'пересчёта и передаются в контур складской инвентаризации WMS ' +
+      '(вне рамок текущего модуля возвратов).'
+    );
+  }
+
+  // Необязательный комментарий сотрудника к количеству к возврату.
+  function makeEmployeeComment(className, placeholder) {
+    const area = document.createElement('textarea');
+    area.rows = 2;
+    area.maxLength = 2000;
+    area.className = className || 'movement-batch-comment';
+    area.placeholder = placeholder || 'Необязательный комментарий сотрудника';
+    return area;
+  }
+
+  // Сотрудник кабинета, вошедший в систему. Задания, оформленные вручную,
+  // должны сохранять именно его как исполнителя.
+  function cabinetEmployee() {
+    if (typeof window.getCabinetEmployee === 'function') {
+      return window.getCabinetEmployee() || '';
+    }
+    return '';
   }
 
   // Магазин в формате дашборда: «ST-033 · Новосибирск, ул. Советская, д. 65».
@@ -93,8 +127,18 @@
 
   function renderMeta(movement) {
     q('movement-drawer-number').textContent = movement.number;
-    q('movement-drawer-created').textContent =
-      `создано ${formatDate(movement.created_at)}`;
+
+    // В шапке — время создания и время предоставления результатов, по аналогии
+    // с заявкой на возврат (создана … · решение от …). Если результаты
+    // требовали подтверждения, добавляем дату завершения обработки.
+    const parts = [`создано ${formatDate(movement.created_at)}`];
+    if (movement.completed_at) {
+      parts.push(`результаты ${formatDate(movement.completed_at)}`);
+    }
+    if (movement.confirmed_at) {
+      parts.push(`подтверждено ${formatDate(movement.confirmed_at)}`);
+    }
+    q('movement-drawer-created').textContent = parts.join(' · ');
 
     const status = q('movement-drawer-status');
     status.hidden = false;
@@ -104,17 +148,160 @@
     q('movement-detail-store').textContent = storeLabel(movement);
     q('movement-detail-author').textContent =
       movement.staff_name || movement.employee_name || '—';
-    q('movement-detail-state').textContent = statusLabel(movement.status);
-    q('movement-detail-expires').textContent = movement.expires_at
-      ? formatDate(movement.expires_at)
-      : 'Без срока';
-    q('movement-detail-completed').textContent = movement.completed_at
-      ? formatDate(movement.completed_at)
-      : '—';
+    q('movement-detail-assigned').textContent =
+      movement.assigned_staff_name || '—';
+
+    // Срок действия ссылки показываем, только пока задание ожидает подсчёта:
+    // у завершённого задания ссылка уже не актуальна.
+    const expiresRow = q('movement-detail-expires-row');
+    const showExpires = movement.status !== 'completed';
+    if (expiresRow) expiresRow.hidden = !showExpires;
+    if (showExpires) {
+      q('movement-detail-expires').textContent = movement.expires_at
+        ? formatDate(movement.expires_at)
+        : 'Без срока';
+    }
   }
 
   function itemSuppliers(item) {
     return Array.isArray(item.suppliers) ? item.suppliers : [];
+  }
+
+  function normalizeFocus(value) {
+    if (value === null || value === undefined || value === '') return null;
+
+    if (typeof value === 'object') {
+      const rawBatchId =
+        value.batchId !== undefined ? value.batchId : value.batch_id;
+      const rawSupply =
+        value.supplyNumber !== undefined
+          ? value.supplyNumber
+          : value.supply_number;
+      const rawProduct =
+        value.productName !== undefined
+          ? value.productName
+          : value.product_name !== undefined
+            ? value.product_name
+            : value.name;
+
+      const batchId =
+        rawBatchId === null || rawBatchId === undefined || rawBatchId === ''
+          ? null
+          : String(rawBatchId);
+      const supplyNumber = rawSupply ? String(rawSupply).trim() : null;
+
+      if (!batchId && !supplyNumber) return null;
+
+      return {
+        batchId,
+        supplyNumber: supplyNumber || null,
+        sku: value.sku ? String(value.sku) : null,
+        productName: rawProduct ? String(rawProduct) : '',
+      };
+    }
+
+    // Обратная совместимость: раньше вторым аргументом передавали batch_id.
+    return {
+      batchId: String(value),
+      supplyNumber: null,
+      sku: null,
+      productName: '',
+    };
+  }
+
+  function supplierSupplyNumbers(supplier) {
+    return String(supplier.supply_numbers || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+  }
+
+  function supplierMatchesFocus(supplier, focus) {
+    if (!focus) return true;
+
+    const batchIds = Array.isArray(supplier.batch_ids)
+      ? supplier.batch_ids.map((id) => String(id))
+      : [];
+
+    if (focus.batchId) {
+      // Если у строки поставщика есть привязка к партиям — сверяем строго
+      // по batch_id, чтобы не захватить однофамильный номер поставки.
+      if (batchIds.length) return batchIds.includes(focus.batchId);
+      if (focus.supplyNumber) {
+        return supplierSupplyNumbers(supplier).includes(focus.supplyNumber);
+      }
+      return false;
+    }
+
+    if (focus.supplyNumber) {
+      return supplierSupplyNumbers(supplier).includes(focus.supplyNumber);
+    }
+    return true;
+  }
+
+  function itemMatchesFocus(item, focus) {
+    if (!focus) return false;
+    if (focus.sku && String(item.sku || '') !== String(focus.sku)) return false;
+
+    const suppliers = itemSuppliers(item);
+    if (suppliers.length) {
+      return suppliers.some((supplier) => supplierMatchesFocus(supplier, focus));
+    }
+
+    // Задания без разбивки по поставщикам: сверяем по партиям позиции.
+    if (!focus.batchId) return false;
+    const batchIds =
+      Array.isArray(item.batch_ids) && item.batch_ids.length
+        ? item.batch_ids
+        : item.batch_id !== null && item.batch_id !== undefined
+          ? [item.batch_id]
+          : [];
+    return batchIds.map((id) => String(id)).includes(focus.batchId);
+  }
+
+  // Возвращает копию позиции для режима фокуса: только поставщики выбранной
+  // партии и план/факт, пересчитанные по этой партии в данной локации.
+  function filterItemForFocus(item, focus) {
+    if (focus.sku && String(item.sku || '') !== String(focus.sku)) return null;
+
+    const suppliers = itemSuppliers(item);
+    if (!suppliers.length) {
+      if (!itemMatchesFocus(item, focus)) return null;
+      return {
+        ...item,
+        suppliers: [],
+        planned_qty: Number(item.planned_qty) || 0,
+      };
+    }
+
+    const matchedSuppliers = suppliers.filter((supplier) =>
+      supplierMatchesFocus(supplier, focus)
+    );
+    if (!matchedSuppliers.length) return null;
+
+    const plannedQty = matchedSuppliers.reduce(
+      (sum, supplier) => sum + (Number(supplier.planned_qty) || 0),
+      0
+    );
+
+    let actualQty = null;
+    const allActualKnown = matchedSuppliers.every(
+      (supplier) =>
+        supplier.actual_qty !== null && supplier.actual_qty !== undefined
+    );
+    if (allActualKnown) {
+      actualQty = matchedSuppliers.reduce(
+        (sum, supplier) => sum + (Number(supplier.actual_qty) || 0),
+        0
+      );
+    }
+
+    return {
+      ...item,
+      suppliers: matchedSuppliers,
+      planned_qty: plannedQty,
+      actual_qty: actualQty,
+    };
   }
 
   function supplierActualQty(item) {
@@ -126,35 +313,23 @@
     );
   }
 
-  function actualLabel(item) {
-    if (state.editMode) {
-      return `Факт: ${formatNumber(supplierActualQty(item))} шт.`;
+  function capitalizePart(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  // Человекочитаемое место хранения без технического кода зоны:
+  // «ТЗ-01 · Торговый зал · витрина» → «Торговый зал · Витрина».
+  function locationTitle(item) {
+    const code = String((item && item.location_code) || '').trim();
+    let name = String((item && item.location) || '').trim();
+    if (code && name.startsWith(code)) {
+      name = name.slice(code.length).replace(/^\s*·\s*/, '');
     }
-    if (item.actual_qty === null || item.actual_qty === undefined) return '';
-    return `Факт: ${formatNumber(item.actual_qty)} шт.`;
-  }
 
-  // Позиции задания группируются по месту хранения, как и на публичной
-  // странице: сначала «где искать», внутри — товары и поставщики.
-  function groupByLocation(items) {
-    const groups = new Map();
-    items.forEach((item) => {
-      const key = `${item.location_code || ''}|${item.location || ''}`;
-      if (!groups.has(key)) {
-        groups.set(key, {
-          code: item.location_code || '',
-          name: item.location || '',
-          items: [],
-        });
-      }
-      groups.get(key).items.push(item);
-    });
-    return [...groups.values()];
-  }
-
-  function groupTitle(group) {
-    if (group.code && group.name) return `${group.code} · ${group.name}`;
-    return group.code || group.name || 'Место не указано';
+    const parts = name.split('·').map(capitalizePart).filter(Boolean);
+    return parts.length ? parts.join(' · ') : 'Место хранения';
   }
 
   function makeSupplierComment(supplier) {
@@ -170,188 +345,382 @@
     return area;
   }
 
-  function makeSupplierActual(supplier, item, totalNode) {
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.min = '0';
-    input.step = '1';
-    input.className = 'movement-actual-input';
-    input.value = String(supplier.actual_qty);
-    input.setAttribute(
-      'aria-label',
-      `Фактически перемещено: ${supplier.name}, ${item.name}`
+  function syncOverState(row, actual, planned, area) {
+    const over =
+      Number.isInteger(actual) && Number(actual) > (Number(planned) || 0);
+    if (row) row.classList.toggle('is-over', over);
+    if (area) {
+      area.classList.toggle('is-required', over);
+      area.placeholder = over
+        ? 'Комментарий обязателен: факт больше плана'
+        : 'Комментарий склада';
+    }
+    return over;
+  }
+
+  function renderVerdict(item) {
+    const hasReason =
+      item.discrepancy_reason !== null &&
+      item.discrepancy_reason !== undefined;
+    const hasVerdict = hasReason || Boolean(item.ai_note);
+    if (!hasVerdict) return null;
+
+    const box = createEl('div', 'movement-verdict');
+    box.dataset.itemId = String(item.item_id);
+    const reason =
+      item.discrepancy_reason && item.discrepancy_reason !== 'none'
+        ? discrepancyLabel(item.discrepancy_reason)
+        : 'По плану';
+    box.append(createEl('span', 'movement-ai-reason', reason));
+    if (item.ai_note) {
+      box.append(createEl('div', 'movement-ai-note', item.ai_note));
+    }
+    if (item.verified_qty !== null && item.verified_qty !== undefined) {
+      box.append(
+        createEl(
+          'span',
+          'movement-ai-verified',
+          `Подтверждено ИИ: ${formatNumber(item.verified_qty)} шт.`
+        )
+      );
+    }
+    return box;
+  }
+
+  function hasAnyComment(item) {
+    if (String(item.comment || '').trim()) return true;
+    return itemSuppliers(item).some((supplier) =>
+      Boolean(String(supplier.comment || '').trim())
     );
-    input.addEventListener('input', () => {
-      const value = Number(input.value);
-      supplier.actual_qty =
-        Number.isInteger(value) && value >= 0 ? value : null;
-      item.actual_qty = supplierActualQty(item);
-      totalNode.textContent = actualLabel(item);
-    });
-    return input;
   }
 
-  function renderSupplierRows(item, editable, tbody, totalNode) {
+  function actualDiffersFromPlan(item) {
     const suppliers = itemSuppliers(item);
-
-    // Задания, созданные до появления разбивки: поставщик не детализирован,
-    // поэтому факт вводится по строке целиком.
-    if (!suppliers.length) {
-      const row = document.createElement('tr');
-      row.append(
-        createEl('td', 'movement-supplier-name', 'Поставщик не указан'),
-        detailCell('—'),
-        detailCell(formatNumber(item.planned_qty), 'num')
-      );
-
-      if (editable) {
-        if (item.actual_qty === null || item.actual_qty === undefined) {
-          item.actual_qty = Number(item.planned_qty) || 0;
-        }
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.min = '0';
-        input.step = '1';
-        input.className = 'movement-actual-input';
-        input.value = String(item.actual_qty);
-        input.setAttribute('aria-label', `Фактически перемещено: ${item.name}`);
-        input.addEventListener('input', () => {
-          const value = Number(input.value);
-          item.actual_qty =
-            Number.isInteger(value) && value >= 0 ? value : null;
-          totalNode.textContent = actualLabel(item);
-        });
-        row.append(detailCell(input, 'num'));
-
-        const area = document.createElement('textarea');
-        area.rows = 2;
-        area.maxLength = 2000;
-        area.className = 'movement-comment-input';
-        area.placeholder = 'Комментарий склада';
-        area.value = item.comment || '';
-        area.addEventListener('input', () => {
-          item.comment = area.value;
-        });
-        row.append(detailCell(area));
-      } else {
-        row.append(
-          detailCell(
-            item.actual_qty === null ? '—' : formatNumber(item.actual_qty),
-            'num'
-          ),
-          detailCell(item.comment || '—')
-        );
-      }
-
-      tbody.append(row);
-      return;
-    }
-
-    suppliers.forEach((supplier) => {
-      if (
-        editable &&
-        (supplier.actual_qty === null || supplier.actual_qty === undefined)
-      ) {
-        supplier.actual_qty = Number(supplier.planned_qty) || 0;
-        item.actual_qty = supplierActualQty(item);
-      }
-
-      const row = document.createElement('tr');
-      row.dataset.supplierItemId = String(supplier.supplier_item_id);
-
-      const nameCell = document.createElement('td');
-      nameCell.append(
-        createEl('span', 'movement-supplier-name', supplier.name)
-      );
-      row.append(nameCell);
-      row.append(detailCell(supplier.supply_numbers || '—'));
-      row.append(detailCell(formatNumber(supplier.planned_qty), 'num'));
-
-      if (editable) {
-        row.append(
-          detailCell(makeSupplierActual(supplier, item, totalNode), 'num')
-        );
-        row.append(detailCell(makeSupplierComment(supplier)));
-      } else {
-        row.append(
-          detailCell(
-            supplier.actual_qty === null
-              ? '—'
-              : formatNumber(supplier.actual_qty),
-            'num'
-          ),
-          detailCell(supplier.comment || '—')
-        );
-      }
-
-      tbody.append(row);
-    });
-  }
-
-  function renderMovementItem(item, editable) {
-    const card = createEl('article', 'movement-item');
-    card.dataset.itemId = String(item.item_id);
-    if (item.discrepancy_reason && item.discrepancy_reason !== 'none') {
-      card.classList.add('is-discrepancy');
-    }
-    if (String(item.batch_id) === String(state.highlightBatchId)) {
-      card.classList.add('is-highlighted');
-    }
-
-    if (editable) {
-      itemSuppliers(item).forEach((supplier) => {
+    if (suppliers.length) {
+      return suppliers.some((supplier) => {
         if (
           supplier.actual_qty === null ||
           supplier.actual_qty === undefined
         ) {
-          supplier.actual_qty = Number(supplier.planned_qty) || 0;
+          return false;
         }
+        return (
+          Number(supplier.actual_qty) !== (Number(supplier.planned_qty) || 0)
+        );
       });
-      item.actual_qty = supplierActualQty(item);
+    }
+    if (item.actual_qty === null || item.actual_qty === undefined) {
+      return false;
+    }
+    return Number(item.actual_qty) !== (Number(item.planned_qty) || 0);
+  }
+
+  // Карточка требует внимания сотрудника, если факт не сошёлся с планом,
+  // есть замечание ИИ-контролёра или оставлен комментарий склада.
+  function itemNeedsAttention(item) {
+    if (actualDiffersFromPlan(item)) return true;
+    if (item.discrepancy_reason && item.discrepancy_reason !== 'none') {
+      return true;
+    }
+    if (item.requires_manual_check) return true;
+    if (String(item.ai_note || '').trim()) return true;
+    return hasAnyComment(item);
+  }
+
+  function itemHasAiConcern(item) {
+    return Boolean(
+      item.requires_manual_check ||
+        (item.discrepancy_reason && item.discrepancy_reason !== 'none') ||
+        String(item.ai_note || '').trim()
+    );
+  }
+
+  // План/факт строки места хранения внутри партии.
+  function rowPlannedQty(row) {
+    if (row.supplier) return Number(row.supplier.planned_qty) || 0;
+    return Number(row.item.planned_qty) || 0;
+  }
+
+  function rowActualQty(row) {
+    const raw = row.supplier ? row.supplier.actual_qty : row.item.actual_qty;
+    return raw === null || raw === undefined ? null : Number(raw);
+  }
+
+  // Строка подсвечивается, если в этом месте хранения факт не сошёлся
+  // с планом, оставлен комментарий склада или ИИ-контролёр просит проверить
+  // именно эту позицию.
+  function rowNeedsAttention(item, supplier) {
+    if (!supplier) return itemNeedsAttention(item);
+    if (String(supplier.comment || '').trim()) return true;
+    if (itemHasAiConcern(item)) return true;
+    const actual = supplier.actual_qty;
+    if (actual === null || actual === undefined) return false;
+    return Number(actual) !== (Number(supplier.planned_qty) || 0);
+  }
+
+  function batchActions(meta, batchId) {
+    const wrap = createEl('div', 'movement-batch-quick-panel');
+    const actions = createEl('div', 'movement-batch-actions');
+
+    // К возврату поставщику нельзя заявить больше планового остатка партии.
+    const planned = Math.max(
+      0,
+      Math.trunc(Number(meta.total_planned_qty) || 0)
+    );
+    const actual = Math.max(0, Math.trunc(Number(meta.total_actual_qty) || 0));
+    const allowedActual = Math.min(actual, planned);
+
+    // Комментарий сотрудника — общий для всех действий по партии.
+    const commentArea = makeEmployeeComment();
+
+    // Если фактический остаток не меньше плана (например, при излишке),
+    // отдельного выбора нет — подтверждаем плановый остаток.
+    if (allowedActual >= planned) {
+      const planButton = createEl(
+        'button',
+        'btn btn-small',
+        `Подтвердить по плану (${formatNumber(planned)} шт.)`
+      );
+      planButton.type = 'button';
+      planButton.addEventListener('click', () => {
+        confirmBatch(batchId, 'planned', null, planButton, commentArea.value);
+      });
+      actions.append(planButton);
+    } else {
+      const factButton = createEl(
+        'button',
+        'btn btn-small',
+        `Принять факт (${formatNumber(allowedActual)} шт.)`
+      );
+      factButton.type = 'button';
+      factButton.addEventListener('click', () => {
+        confirmBatch(batchId, 'actual', null, factButton, commentArea.value);
+      });
+
+      const planButton = createEl(
+        'button',
+        'btn btn-small btn-ghost',
+        `Оставить по плану (${formatNumber(planned)} шт.)`
+      );
+      planButton.type = 'button';
+      planButton.addEventListener('click', () => {
+        confirmBatch(batchId, 'planned', null, planButton, commentArea.value);
+      });
+
+      actions.append(factButton, planButton);
     }
 
-    const head = createEl('header', 'movement-item-head');
-    const title = document.createElement('div');
-    title.append(createEl('span', 'cell-title', item.name));
-    if (item.sku) {
-      title.append(createEl('span', 'cell-sub', item.sku));
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = String(planned);
+    input.step = '1';
+    input.className = 'movement-batch-input';
+    input.placeholder = 'Кол-во, шт.';
+    input.setAttribute(
+      'aria-label',
+      `Другое количество для партии ${batchId}`
+    );
+
+    const customButton = createEl(
+      'button',
+      'btn btn-small btn-ghost',
+      'Применить'
+    );
+    customButton.type = 'button';
+    customButton.addEventListener('click', () => {
+      const raw = String(input.value).trim();
+      const qty = raw === '' ? NaN : Number(raw);
+      if (!Number.isInteger(qty) || qty < 0) {
+        notifyError('Укажите целое неотрицательное количество');
+        return;
+      }
+      if (qty > planned) {
+        notifyError(
+          `К возврату можно заявить не более планового остатка — ` +
+            `${formatNumber(planned)} шт.`
+        );
+        return;
+      }
+      confirmBatch(batchId, 'custom', qty, customButton, commentArea.value);
+    });
+
+    actions.append(input, customButton);
+
+    const commentField = createEl('label', 'movement-batch-comment-field');
+    commentField.append(
+      createEl('span', 'movement-batch-comment-label', 'Комментарий сотрудника')
+    );
+    commentField.append(commentArea);
+
+    wrap.append(actions, commentField);
+    wrap.append(createEl('p', 'movement-batch-hint', plannedCapHint(planned)));
+    return wrap;
+  }
+
+  function firstBatchId(ids) {
+    const list = Array.isArray(ids) ? ids : [];
+    for (const value of list) {
+      if (value !== null && value !== undefined && value !== '') {
+        return String(value);
+      }
     }
-    if (item.barcode) {
-      title.append(createEl('span', 'cell-sub', `Штрихкод: ${item.barcode}`));
+    return null;
+  }
+
+  function blockBatchId(item, supplier) {
+    if (supplier) return firstBatchId(supplier.batch_ids);
+    if (Array.isArray(item.batch_ids) && item.batch_ids.length) {
+      return firstBatchId(item.batch_ids);
     }
-    if (item.ai_note) {
-      title.append(createEl('span', 'cell-sub', item.ai_note));
-    } else if (
-      item.discrepancy_reason &&
-      item.discrepancy_reason !== 'none'
-    ) {
+    return item.batch_id !== null && item.batch_id !== undefined
+      ? String(item.batch_id)
+      : null;
+  }
+
+  // В кабинете сотрудника задания группируются не по местам хранения, а по
+  // партии товара поставщика: одна карточка = товар + поставщик + поставка
+  // (batch_id). Внутри карточки — строки мест хранения этой партии.
+  function buildMovementBlocks(items) {
+    const metaById = new Map(
+      (state.batches || []).map((batch) => [String(batch.batch_id), batch])
+    );
+    const blocks = new Map();
+
+    function getBlock(item, supplier) {
+      const batchId = blockBatchId(item, supplier);
+      const key = batchId
+        ? `batch:${batchId}`
+        : supplier
+          ? `supplier:${item.item_id}:${supplier.supplier_item_id}`
+          : `item:${item.item_id}`;
+
+      let block = blocks.get(key);
+      if (!block) {
+        block = {
+          key,
+          batchId,
+          meta: batchId ? metaById.get(batchId) || null : null,
+          name: item.name,
+          sku: item.sku,
+          barcode: item.barcode,
+          supplierName: supplier ? supplier.name : null,
+          supplyNumbers: supplier ? supplier.supply_numbers || '' : '',
+          rows: [],
+        };
+        blocks.set(key, block);
+      }
+      block.rows.push({ item, supplier });
+      return block;
+    }
+
+    items.forEach((item) => {
+      const suppliers = itemSuppliers(item);
+      if (suppliers.length) {
+        suppliers.forEach((supplier) => getBlock(item, supplier));
+      } else {
+        getBlock(item, null);
+      }
+    });
+
+    const result = [...blocks.values()];
+    result.forEach((block) => {
+      block.plannedQty = block.rows.reduce(
+        (sum, row) => sum + rowPlannedQty(row),
+        0
+      );
+      const actuals = block.rows.map(rowActualQty);
+      block.allActualKnown = actuals.every((value) => value !== null);
+      block.actualQty = actuals.reduce(
+        (sum, value) => sum + (Number(value) || 0),
+        0
+      );
+      block.hasDiscrepancy = block.rows.some((row) => {
+        const actual = rowActualQty(row);
+        return actual !== null && Number(actual) !== rowPlannedQty(row);
+      });
+      block.hasAiConcern = block.rows.some(({ item }) =>
+        itemHasAiConcern(item)
+      );
+      block.needsAttention =
+        block.hasDiscrepancy ||
+        block.hasAiConcern ||
+        block.rows.some(({ item, supplier }) =>
+          rowNeedsAttention(item, supplier)
+        );
+
+      // Внутри карточки сначала показываем строки, требующие внимания
+      // (факт ≠ план, замечание ИИ-контролёра или комментарий склада),
+      // ниже — «чистые» строки. Сортировка стабильная: относительный порядок
+      // мест хранения внутри каждой группы сохраняется.
+      block.rows.sort(
+        (left, right) =>
+          Number(rowNeedsAttention(right.item, right.supplier)) -
+          Number(rowNeedsAttention(left.item, left.supplier))
+      );
+    });
+    return result;
+  }
+
+  function buildBlockTitle(block) {
+    const title = createEl('div', 'movement-item-title');
+    title.append(createEl('span', 'cell-title', block.name));
+    if (block.sku) {
+      title.append(createEl('span', 'movement-meta-item', block.sku));
+    }
+    if (block.supplierName) {
+      title.append(createEl('span', 'movement-meta-item', block.supplierName));
+    }
+    if (block.supplyNumbers) {
       title.append(
-        createEl('span', 'cell-sub', discrepancyLabel(item.discrepancy_reason))
+        createEl('span', 'movement-meta-item', `Поставка ${block.supplyNumbers}`)
       );
     }
+    if (block.barcode) {
+      title.append(
+        createEl('span', 'movement-meta-item', `Штрихкод: ${block.barcode}`)
+      );
+    }
+    return title;
+  }
 
-    const totals = createEl('div', 'movement-item-totals');
-    totals.append(
-      createEl(
-        'span',
-        'movement-item-plan',
-        `План: ${formatNumber(item.planned_qty)} шт.`
-      )
+  function renderBlockVerdicts(block) {
+    const container = createEl('div', 'movement-block-verdicts');
+    const seen = new Set();
+    block.rows.forEach(({ item }) => {
+      const key = String(item.item_id);
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (!itemHasAiConcern(item) && !String(item.ai_note || '').trim()) {
+        return;
+      }
+      const verdict = renderVerdict(item);
+      if (verdict) container.append(verdict);
+    });
+    return container.childNodes.length ? container : null;
+  }
+
+  function renderMovementBlock(block, editable) {
+    const section = createEl('section', 'movement-block');
+    section.dataset.blockKey = block.key;
+    if (block.batchId) section.dataset.batchId = block.batchId;
+    if (block.needsAttention) section.classList.add('is-attention');
+
+    const head = createEl('header', 'movement-block-head');
+    head.append(buildBlockTitle(block));
+    section.append(head);
+
+    const table = createEl(
+      'table',
+      'movement-suppliers movement-suppliers-block'
     );
-    const factTotal = createEl('span', 'movement-item-fact', actualLabel(item));
-    totals.append(factTotal);
-
-    head.append(title, totals);
-    card.append(head);
-
-    const table = createEl('table', 'movement-suppliers');
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    ['Поставщик', 'Поставка', 'План, шт.', 'Факт, шт.', 'Комментарий склада'].forEach(
+    ['Место хранения', 'План, шт.', 'Факт, шт.', 'Комментарий склада'].forEach(
       (label, index) => {
         const th = document.createElement('th');
         th.textContent = label;
-        if (index === 2 || index === 3) th.className = 'num';
+        if (index === 1 || index === 2) th.className = 'num';
         headRow.append(th);
       }
     );
@@ -359,11 +728,278 @@
     table.append(thead);
 
     const tbody = document.createElement('tbody');
-    renderSupplierRows(item, editable, tbody, factTotal);
-    table.append(tbody);
-    card.append(table);
+    const rowRecords = [];
 
-    return card;
+    block.rows.forEach((row) => {
+      const { item, supplier } = row;
+      const tr = document.createElement('tr');
+      tr.dataset.itemId = String(item.item_id);
+      if (supplier) {
+        tr.dataset.supplierItemId = String(supplier.supplier_item_id);
+      }
+      if (rowNeedsAttention(item, supplier)) tr.classList.add('is-attention');
+
+      tr.append(
+        detailCell(
+          createEl('span', 'movement-location-name', locationTitle(item))
+        ),
+        detailCell(formatNumber(rowPlannedQty(row)), 'num')
+      );
+
+      if (editable) {
+        if (
+          !supplier &&
+          (item.actual_qty === null || item.actual_qty === undefined)
+        ) {
+          item.actual_qty = Number(item.planned_qty) || 0;
+        }
+        if (
+          supplier &&
+          (supplier.actual_qty === null || supplier.actual_qty === undefined)
+        ) {
+          supplier.actual_qty = Number(supplier.planned_qty) || 0;
+        }
+
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.step = '1';
+        input.className = 'movement-actual-input';
+        const initialActual = rowActualQty(row);
+        input.value = initialActual === null ? '' : String(initialActual);
+        input.setAttribute(
+          'aria-label',
+          `Фактически перемещено: ${block.name}, ${locationTitle(item)}`
+        );
+
+        const area = makeSupplierComment(supplier || item);
+
+        input.addEventListener('input', () => {
+          const value = Number(input.value);
+          const qty = Number.isInteger(value) && value >= 0 ? value : null;
+          if (supplier) {
+            supplier.actual_qty = qty;
+            item.actual_qty = supplierActualQty(item);
+          } else {
+            item.actual_qty = qty;
+          }
+          syncOverState(tr, qty, rowPlannedQty(row), area);
+          refresh();
+        });
+        area.addEventListener('input', () => {
+          refresh();
+        });
+        syncOverState(tr, initialActual, rowPlannedQty(row), area);
+
+        tr.append(detailCell(input, 'num'), detailCell(area));
+      } else {
+        const actual = rowActualQty(row);
+        tr.append(
+          detailCell(actual === null ? '—' : formatNumber(actual), 'num'),
+          detailCell((supplier ? supplier.comment : item.comment) || '—')
+        );
+      }
+
+      rowRecords.push({ tr, item, supplier });
+      tbody.append(tr);
+    });
+
+    table.append(tbody);
+
+    const tfoot = document.createElement('tfoot');
+    const footRow = document.createElement('tr');
+    const labelCell = detailCell('Итого по партии');
+    labelCell.className = 'movement-total-label';
+    const planTotalCell = detailCell('—', 'num movement-total-plan');
+    const actualTotalCell = detailCell('—', 'num movement-total-actual');
+    footRow.append(labelCell, planTotalCell, actualTotalCell, detailCell(''));
+    tfoot.append(footRow);
+    table.append(tfoot);
+    section.append(table);
+
+    const verdicts = renderBlockVerdicts(block);
+    if (verdicts) section.append(verdicts);
+
+    // Блок уточнения итогового количества к возврату — только при ручном
+    // вводе и только когда хотя бы в одной строке факт разошёлся с планом.
+    const totalBox = createEl('div', 'movement-block-total');
+    totalBox.hidden = true;
+    const totalLabel = createEl(
+      'span',
+      'movement-block-total-label',
+      'Итого к возврату поставщику, шт.'
+    );
+    const totalInput = document.createElement('input');
+    totalInput.type = 'number';
+    totalInput.min = '0';
+    totalInput.step = '1';
+    totalInput.className = 'movement-batch-total-input';
+    totalInput.placeholder = 'Кол-во, шт.';
+    totalInput.setAttribute(
+      'aria-label',
+      `Итого к возврату поставщику по партии ${block.batchId || ''}`
+    );
+    // Жёсткий лимит — плановый остаток партии. Всё, что выявлено сверх плана,
+    // в возврат не заявляется.
+    const plannedLimit = Math.max(
+      0,
+      Math.trunc(Number(block.plannedQty) || 0)
+    );
+    totalInput.max = String(plannedLimit);
+
+    const totalComment = makeEmployeeComment(
+      'movement-block-total-comment',
+      'Необязательно'
+    );
+
+    const totalHint = createEl(
+      'span',
+      'movement-block-total-hint',
+      plannedCapHint(plannedLimit)
+    );
+
+    const totalCommentField = createEl('label', 'movement-block-total-field');
+    totalCommentField.append(
+      createEl(
+        'span',
+        'movement-block-total-field-label',
+        'Комментарий сотрудника'
+      )
+    );
+    totalCommentField.append(totalComment);
+
+    let totalTouched = false;
+    totalInput.addEventListener('input', () => {
+      totalTouched = true;
+    });
+    totalBox.append(totalLabel, totalInput, totalCommentField, totalHint);
+    section.append(totalBox);
+
+    function refresh() {
+      const plannedTotal = block.rows.reduce(
+        (sum, entry) => sum + rowPlannedQty(entry),
+        0
+      );
+      const actuals = block.rows.map(rowActualQty);
+      const allKnown = actuals.every((value) => value !== null);
+      const actualTotal = actuals.reduce(
+        (sum, value) => sum + (Number(value) || 0),
+        0
+      );
+
+      planTotalCell.textContent = formatNumber(plannedTotal);
+      actualTotalCell.textContent = allKnown ? formatNumber(actualTotal) : '—';
+
+      let hasDiscrepancy = false;
+      rowRecords.forEach((record) => {
+        const { tr, item, supplier } = record;
+        if (rowNeedsAttention(item, supplier)) {
+          tr.classList.add('is-attention');
+        } else {
+          tr.classList.remove('is-attention');
+        }
+        const actual = rowActualQty(record);
+        if (actual !== null && Number(actual) !== rowPlannedQty(record)) {
+          hasDiscrepancy = true;
+        }
+      });
+
+      const allowed = Math.min(actualTotal, plannedLimit);
+
+      if (editable && hasDiscrepancy) {
+        totalBox.hidden = false;
+        if (!totalTouched) totalInput.value = String(allowed);
+        totalInput.max = String(plannedLimit);
+        totalHint.textContent = plannedCapHint(plannedLimit);
+      } else {
+        totalBox.hidden = true;
+        totalTouched = false;
+      }
+    }
+
+    // Панель быстрого подтверждения для партии, которую логист прислал с
+    // расхождением: показываем в режиме просмотра внизу карточки партии.
+    if (
+      !editable &&
+      block.batchId &&
+      block.meta &&
+      block.meta.status === 'awaiting_confirmation'
+    ) {
+      const quick = createEl('div', 'movement-block-quick');
+      quick.append(batchActions(block.meta, block.batchId));
+      section.append(quick);
+    }
+
+    refresh();
+    return section;
+  }
+
+  async function confirmBatch(batchId, mode, qty, button, comment) {
+    if (!state.movement) return;
+    if (button) button.disabled = true;
+    try {
+      const response = await fetch(
+        `/api/cabinet/movements/${encodeURIComponent(
+          state.movement.id
+        )}/batches/${encodeURIComponent(batchId)}/confirm`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            ...(mode === 'custom' ? { qty } : {}),
+            comment: typeof comment === 'string' ? comment.trim() : '',
+            employee_name: cabinetEmployee(),
+          }),
+        }
+      );
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          data && data.error ? data.error : `Ошибка: ${response.status}`
+        );
+      }
+
+      notifyToast(
+        `Партия № ${batchId}: ${formatNumber(data.qty_counted)} шт., ` +
+          'ожидает отправки поставщику'
+      );
+      await load(state.movement.id);
+      if (typeof window.refresh === 'function') {
+        await Promise.resolve(window.refresh());
+      }
+    } catch (error) {
+      notifyError(error.message || 'Не удалось подтвердить партию');
+      if (button) button.disabled = false;
+    }
+  }
+
+  function buildFocusedItems() {
+    if (!state.focus) return null;
+    const matched = [];
+    state.items.forEach((item) => {
+      const filtered = filterItemForFocus(item, state.focus);
+      if (filtered) matched.push(filtered);
+    });
+    return matched.length ? matched : null;
+  }
+
+  function updateFocusBar(matchedItems) {
+    // Кнопка живёт в нижней панели рядом с иконками документов.
+    const button = q('movement-focus-toggle');
+    if (!button) return;
+
+    const hasFocus = Boolean(state.focus) && Boolean(matchedItems);
+    button.hidden = !hasFocus;
+    if (!hasFocus) return;
+
+    if (!state.showAllInFocus) {
+      button.textContent = 'Показать все задание на перемещение';
+      button.dataset.mode = 'all';
+    } else {
+      button.textContent = 'Вернуться к выбранной позиции';
+      button.dataset.mode = 'focus';
+    }
   }
 
   function renderItems() {
@@ -371,6 +1007,7 @@
     body.replaceChildren();
 
     if (!state.items.length) {
+      updateFocusBar(null);
       body.append(createEl('p', 'empty', 'В задании нет позиций'));
       return;
     }
@@ -379,25 +1016,32 @@
       state.editMode && state.movement && state.movement.status === 'pending'
     );
 
-    groupByLocation(state.items).forEach((group) => {
-      const section = createEl('section', 'movement-group');
-      const head = createEl('header', 'movement-group-head');
-      head.append(createEl('span', 'movement-group-title', groupTitle(group)));
-      section.append(head);
+    // Фильтр по партии включаем только для завершённого задания (просмотр
+    // результатов). Пока идёт подсчёт, документ открывается целиком.
+    const canFocus = Boolean(
+      state.movement && state.movement.status === 'completed'
+    );
+    const matchedFocusItems =
+      canFocus && state.focus ? buildFocusedItems() : null;
+    const focusMode = Boolean(matchedFocusItems) && !state.showAllInFocus;
+    updateFocusBar(matchedFocusItems);
 
-      group.items.forEach((item) => {
-        section.append(renderMovementItem(item, editable));
-      });
+    const visibleItems = focusMode ? matchedFocusItems : state.items;
+    // Карточки партий сортируем так, чтобы расхождения и замечания
+    // ИИ-контролёра оказались наверху. Сортировка стабильная.
+    const blocks = buildMovementBlocks(visibleItems).sort(
+      (left, right) =>
+        Number(right.needsAttention) - Number(left.needsAttention)
+    );
 
-      body.append(section);
+    blocks.forEach((block) => {
+      body.append(renderMovementBlock(block, editable));
     });
   }
 
   function renderAi(movement) {
     const text = q('movement-ai-text');
-    const itemsBox = q('movement-ai-items');
     const box = q('movement-ai');
-    itemsBox.replaceChildren();
     box.classList.remove('is-discrepancy', 'is-empty');
 
     if (movement.ai_summary) {
@@ -407,6 +1051,10 @@
       text.textContent =
         'Проверка ИИ-агентом выполнится после завершения подсчёта.';
       box.classList.add('is-empty');
+    } else if (movement.completed_manually) {
+      text.textContent =
+        'Подсчёт выполнен вручную — проверка ИИ-контролёром не проводилась.';
+      box.classList.add('is-empty');
     } else if (!movement.audited) {
       text.textContent =
         'Проверка ИИ-агентом ещё не выполнялась. Комментарии склада сохранены ' +
@@ -415,26 +1063,6 @@
     } else {
       text.textContent = 'Резюме ИИ-контролёра не содержит текста.';
       box.classList.add('is-empty');
-    }
-
-    const notes = state.items.filter(
-      (item) => item.ai_note || (item.discrepancy_reason &&
-        item.discrepancy_reason !== 'none')
-    );
-    if (movement.ai_summary && notes.length) {
-      notes.forEach((item) => {
-        const row = createEl('div', 'movement-ai-item');
-        row.append(createEl('span', 'movement-ai-sku', item.sku || '—'));
-        const reason = item.discrepancy_reason &&
-          item.discrepancy_reason !== 'none'
-          ? discrepancyLabel(item.discrepancy_reason)
-          : 'По плану';
-        row.append(createEl('span', 'movement-ai-reason', reason));
-        if (item.ai_note) {
-          row.append(createEl('span', 'movement-ai-note', item.ai_note));
-        }
-        itemsBox.append(row);
-      });
     }
   }
 
@@ -450,8 +1078,14 @@
 
     const pending = movement.status === 'pending';
 
-    copy.hidden = !(pending && movement.link_url);
-    recheck.hidden = !(movement.status === 'completed' && !movement.audited);
+    // Ссылка доступна и в завершённом задании: ею можно поделиться
+    // результатами проверки.
+    copy.hidden = !movement.link_url;
+    recheck.hidden = !(
+      movement.status === 'completed' &&
+      !movement.audited &&
+      !movement.completed_manually
+    );
 
     // Карточка по умолчанию только для чтения: поля фактического количества
     // и комментария включаются кнопкой «Внести результаты».
@@ -469,6 +1103,9 @@
   function render(data) {
     state.movement = data.movement;
     state.items = data.items || [];
+    // Блоки партий используют статусы и остатки, поэтому при повторном
+    // рендере внутри карточки сохраняем уже загруженные данные.
+    state.batches = data.batches || state.batches || [];
 
     renderMeta(data.movement);
     renderItems();
@@ -491,9 +1128,10 @@
     return data;
   }
 
-  function open(id, highlightBatchId) {
+  function open(id, focus) {
     state.activeId = id;
-    state.highlightBatchId = highlightBatchId || null;
+    state.focus = normalizeFocus(focus);
+    state.showAllInFocus = false;
     state.editMode = false;
 
     q('movement-drawer-backdrop').hidden = false;
@@ -503,7 +1141,8 @@
     q('movement-drawer-status').hidden = true;
     q('movement-detail-body').replaceChildren();
     q('movement-ai-text').textContent = 'Загрузка…';
-    q('movement-ai-items').replaceChildren();
+    const focusToggle = q('movement-focus-toggle');
+    if (focusToggle) focusToggle.hidden = true;
 
     load(id).catch((error) => {
       notifyError(error.message || 'Не удалось загрузить задание');
@@ -516,15 +1155,48 @@
     q('movement-drawer-backdrop').hidden = true;
     closeEmailModal();
     state.activeId = null;
+    state.focus = null;
+    state.showAllInFocus = false;
     state.movement = null;
     state.items = [];
+    state.batches = [];
     state.editMode = false;
+  }
+
+  function toggleFocus() {
+    if (
+      !state.focus ||
+      !state.movement ||
+      state.movement.status !== 'completed'
+    ) {
+      return;
+    }
+    if (!state.showAllInFocus) {
+      state.showAllInFocus = true;
+      renderItems();
+      return;
+    }
+
+    state.showAllInFocus = false;
+    if (state.editMode) {
+      // Возврат фильтра во время ввода результатов закрывает редактирование,
+      // чтобы фильтр не скрывал позиции, которые нужно заполнить.
+      cancelEdit();
+      return;
+    }
+    renderItems();
   }
 
   function startEdit() {
     if (!state.movement || state.movement.status !== 'pending') return;
     state.editMode = true;
-    render({ movement: state.movement, items: state.items });
+    // Редактировать нужно всё задание, поэтому фильтр по партии снимаем.
+    state.showAllInFocus = true;
+    render({
+      movement: state.movement,
+      items: state.items,
+      batches: state.batches,
+    });
   }
 
   function cancelEdit() {
@@ -594,8 +1266,99 @@
     }
   }
 
+  // Перед отправкой заново читаем значения из полей карточки, чтобы на
+  // сервер гарантированно ушли все введённые факты и комментарии.
+  function parseQtyInput(input) {
+    if (!input) return null;
+    const raw = String(input.value).trim();
+    if (raw === '') return null;
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  }
+
+  // Перед отправкой на сервер переносим значения из полей карточки в state,
+  // чтобы ушли все введённые факты и комментарии по каждому месту хранения.
+  function syncInputsIntoState() {
+    document
+      .querySelectorAll('#movement-detail-body .movement-block')
+      .forEach((blockEl) => {
+        blockEl.querySelectorAll('tbody tr').forEach((row) => {
+          const itemId = row.dataset.itemId;
+          const item = state.items.find(
+            (entry) => String(entry.item_id) === String(itemId)
+          );
+          if (!item) return;
+
+          const input = row.querySelector('.movement-actual-input');
+          const area = row.querySelector('.movement-comment-input');
+          const supplierItemId = row.dataset.supplierItemId;
+
+          if (supplierItemId) {
+            const supplier = itemSuppliers(item).find(
+              (entry) =>
+                String(entry.supplier_item_id) === String(supplierItemId)
+            );
+            if (!supplier) return;
+            if (input) supplier.actual_qty = parseQtyInput(input);
+            if (area) supplier.comment = area.value;
+          } else {
+            if (input) item.actual_qty = parseQtyInput(input);
+            if (area) item.comment = area.value;
+          }
+        });
+      });
+
+    state.items.forEach((item) => {
+      if (itemSuppliers(item).length) item.actual_qty = supplierActualQty(item);
+    });
+  }
+
+  // Итоговое количество к возврату, которое сотрудник уточнил в карточках с
+  // расхождением, отправляем вместе с завершением подсчёта.
+  function collectBatchOverrides() {
+    const overrides = [];
+    document
+      .querySelectorAll(
+        '#movement-detail-body .movement-block[data-batch-id]'
+      )
+      .forEach((section) => {
+        const totalBox = section.querySelector('.movement-block-total');
+        if (!totalBox || totalBox.hidden) return;
+        const input = totalBox.querySelector('.movement-batch-total-input');
+        if (!input) return;
+
+        const raw = String(input.value).trim();
+        const qty = raw === '' ? NaN : Number(raw);
+        if (!Number.isInteger(qty) || qty < 0) {
+          throw new Error(
+            'Укажите целое неотрицательное количество к возврату'
+          );
+        }
+
+        const max = Number(input.max);
+        if (Number.isFinite(max) && qty > max) {
+          throw new Error(
+            `К возврату можно заявить не более планового остатка — ` +
+              `${formatNumber(max)} шт.`
+          );
+        }
+
+        const commentArea = totalBox.querySelector(
+          '.movement-block-total-comment'
+        );
+
+        overrides.push({
+          batch_id: Number(section.dataset.batchId),
+          qty_counted: qty,
+          comment: commentArea ? commentArea.value.trim() : '',
+        });
+      });
+    return overrides;
+  }
+
   async function complete() {
     if (!state.movement) return;
+    syncInputsIntoState();
     const hasInvalidActual = (item) => {
       const suppliers = itemSuppliers(item);
       if (suppliers.length) {
@@ -609,6 +1372,37 @@
     };
     if (state.items.some(hasInvalidActual)) {
       notifyError('Заполните фактическое количество по каждому поставщику');
+      return;
+    }
+
+    const overWithoutComment = state.items.some((item) => {
+      const suppliers = itemSuppliers(item);
+      if (suppliers.length) {
+        return suppliers.some(
+          (supplier) =>
+            Number.isInteger(supplier.actual_qty) &&
+            Number(supplier.actual_qty) > Number(supplier.planned_qty || 0) &&
+            !String(supplier.comment || '').trim()
+        );
+      }
+      return (
+        Number.isInteger(item.actual_qty) &&
+        Number(item.actual_qty) > Number(item.planned_qty || 0) &&
+        !String(item.comment || '').trim()
+      );
+    });
+    if (overWithoutComment) {
+      notifyError(
+        'Факт превышает план — заполните комментарий склада по этим позициям'
+      );
+      return;
+    }
+
+    let batchOverrides;
+    try {
+      batchOverrides = collectBatchOverrides();
+    } catch (error) {
+      notifyError(error.message || 'Проверьте количество к возврату');
       return;
     }
 
@@ -636,6 +1430,8 @@
                 })),
               };
             }),
+            batches: batchOverrides,
+            employee_name: cabinetEmployee(),
           }),
         }
       );
@@ -649,7 +1445,7 @@
       state.editMode = false;
       await load(state.movement.id);
       if (typeof window.refresh === 'function') {
-        window.refresh();
+        await Promise.resolve(window.refresh());
       }
     } catch (error) {
       notifyError(error.message || 'Не удалось завершить подсчёт');
@@ -700,6 +1496,7 @@
     q('movement-cancel-edit').addEventListener('click', cancelEdit);
     q('movement-complete').addEventListener('click', complete);
     q('movement-recheck').addEventListener('click', recheck);
+    q('movement-focus-toggle').addEventListener('click', toggleFocus);
     q('movement-copy').addEventListener('click', copyLink);
     q('movement-email').addEventListener('click', openEmailModal);
     q('movement-email-close').addEventListener('click', closeEmailModal);

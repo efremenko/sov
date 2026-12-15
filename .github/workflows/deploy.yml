@@ -1,0 +1,106 @@
+name: Deploy to production
+
+# Автоматический деплой на продакшн-сервер (Masterhost VPS) при каждом пуше
+# в ветку main. Ручной запуск — через workflow_dispatch.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Не запускаем два деплоя одновременно: новый дожидается завершения текущего.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Masterhost VPS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          key: ${{ secrets.VPS_SSH_KEY }}
+          # Прерываем деплой на первой ошибке и даём сборке запас по времени.
+          script_stop: true
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+
+            echo "==> 1/5. Обновляю код из origin/main"
+            cd /opt/sov
+            git pull origin main
+
+            # Поддерживаем оба варианта Docker Compose: плагин v2 и standalone.
+            if docker compose version >/dev/null 2>&1; then
+              COMPOSE="docker compose"
+            elif command -v docker-compose >/dev/null 2>&1; then
+              COMPOSE="docker-compose"
+            else
+              echo "Не найден Docker Compose (ни 'docker compose', ни 'docker-compose')." >&2
+              exit 1
+            fi
+            COMPOSE_FILE="-f docker-compose.prod.yml"
+
+            echo "==> 2/5. Поднимаю базу данных и жду готовности PostgreSQL"
+            $COMPOSE $COMPOSE_FILE up -d db
+            for i in $(seq 1 30); do
+              if $COMPOSE $COMPOSE_FILE exec -T db pg_isready -U sov -d sov >/dev/null 2>&1; then
+                break
+              fi
+              echo "    PostgreSQL ещё не готова ($i/30)…"
+              sleep 2
+            done
+
+            echo "==> 3/5. Применяю SQL-миграции из db/init"
+            $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+              "CREATE TABLE IF NOT EXISTS applied_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
+
+            APPLIED_COUNT=$($COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -tAc \
+              "SELECT count(*) FROM applied_migrations;" | tr -d '[:space:]')
+
+            # Первый запуск: помечаем базовые миграции 001–025 как уже применённые,
+            # чтобы не накатывать их на существующую базу.
+            if [ "${APPLIED_COUNT:-0}" -eq 0 ]; then
+              echo "    Первый запуск: отмечаю базовые миграции 001–025"
+              for f in $(ls db/init/*.sql | sort); do
+                base=$(basename "$f")
+                prefix=${base%%_*}
+                if [ "$((10#$prefix))" -le 25 ]; then
+                  $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+                    "INSERT INTO applied_migrations (filename) VALUES ('$base') ON CONFLICT (filename) DO NOTHING;"
+                fi
+              done
+            fi
+
+            # Накатываем все последующие миграции (026 и выше) в отсортированном порядке.
+            for f in $(ls db/init/*.sql | sort); do
+              base=$(basename "$f")
+              prefix=${base%%_*}
+              if [ "$((10#$prefix))" -le 25 ]; then
+                continue
+              fi
+
+              already=$($COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -tAc \
+                "SELECT 1 FROM applied_migrations WHERE filename = '$base';" | tr -d '[:space:]')
+              if [ "$already" = "1" ]; then
+                echo "    = $base (уже применена)"
+                continue
+              fi
+
+              echo "    + $base"
+              $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 < "$f"
+              $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+                "INSERT INTO applied_migrations (filename) VALUES ('$base') ON CONFLICT (filename) DO NOTHING;"
+            done
+
+            echo "==> 4/5. Пересобираю и перезапускаю контейнеры"
+            $COMPOSE $COMPOSE_FILE up -d --build
+
+            echo "==> 5/5. Чищу неиспользуемые образы"
+            docker image prune -f
+
+            echo "==> Деплой завершён успешно"

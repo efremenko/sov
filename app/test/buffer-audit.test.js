@@ -169,6 +169,7 @@ test('входящий контракт: корректный payload разби
           sku: 'KUH-005',
           verified_qty: 8,
           reason: 'shortage',
+          requires_manual_check: true,
           note: 'Не хватает одной упаковки',
         },
         { item_id: 8, verified_qty: 5 },
@@ -182,7 +183,9 @@ test('входящий контракт: корректный payload разби
   assert.equal(parsed.summary, 'Недостача по двум позициям');
   assert.equal(parsed.items.length, 2);
   assert.equal(parsed.items[0].reason, 'shortage');
+  assert.equal(parsed.items[0].requires_manual_check, true);
   assert.equal(parsed.items[1].reason, 'none');
+  assert.equal(parsed.items[1].requires_manual_check, false);
   assert.equal(parsed.items[1].verified_qty, 5);
 });
 

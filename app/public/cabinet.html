@@ -186,9 +186,10 @@
 
       <p class="footnote">
         В список попадают только позиции мёртвого стока вашего магазина.
-        «К возврату, шт.» редактируется только после нажатия «Редактировать
-        остатки». Чтобы сохранить изменения, нажмите «Подтвердить остатки».
-        «Согласовано к возврату, шт.» заполняется после решения поставщика;
+        «К возврату, шт.» уточняется в карточке задания на перемещение:
+        откройте её по номеру в колонке «Задание на перемещение» и внесите
+        результаты подсчёта. «Согласовано к возврату, шт.» заполняется после
+        решения поставщика;
         если он уменьшил количество, здесь будет утверждённое значение, а у
         отклонённой позиции — 0. «Стоимость, руб.» считается как
         «Согласовано к возврату, шт.» × «Закупочная цена/ед., руб.» после
@@ -227,8 +228,6 @@
       <div class="action-group" id="status-group" hidden>
         <span class="action-group-label">Статус возврата</span>
         <div class="action-group-buttons">
-          <button type="button" id="edit-remainders" class="btn btn-small" hidden title="Разрешить редактирование остатков по выбранным позициям">Редактировать остатки</button>
-          <button type="button" id="confirm-remainders" class="btn btn-small" hidden title="Сохранить остатки и перевести в статус «Ожидает отправки на согласование поставщику»">Подтвердить остатки</button>
           <button type="button" id="submit-approval" class="btn btn-small" hidden title="Перевести в статус «На согласовании»">Отправить на согласование поставщику</button>
         </div>
       </div>
@@ -261,7 +260,13 @@
           <dt>Точка отгрузки</dt>
           <dd id="request-detail-shipping">—</dd>
         </div>
+        <div id="request-detail-decided-row" hidden>
+          <dt>Решение поставщика</dt>
+          <dd id="request-detail-decided">—</dd>
+        </div>
       </dl>
+
+      <p class="request-deadline-notice" id="request-drawer-deadline" hidden></p>
 
       <div class="table-wrap detail-wrap">
         <table class="detail-table detail-table-decisions">
@@ -294,8 +299,7 @@
       </div>
     </div>
 
-    <footer class="drawer-foot" id="request-drawer-footer" hidden>
-      <div class="decision-summary" id="request-drawer-summary">—</div>
+    <footer class="drawer-foot request-foot" id="request-drawer-footer" hidden>
       <a id="request-drawer-agreement" class="agreement-badge" hidden
          target="_blank" rel="noopener"></a>
     </footer>
@@ -327,29 +331,24 @@
           <dt>Автор задания</dt>
           <dd id="movement-detail-author">—</dd>
         </div>
-        <div>
-          <dt>Статус</dt>
-          <dd id="movement-detail-state">—</dd>
-        </div>
-        <div>
+        <div id="movement-detail-expires-row">
           <dt>Ссылка действует до</dt>
           <dd id="movement-detail-expires">—</dd>
         </div>
         <div>
-          <dt>Завершено</dt>
-          <dd id="movement-detail-completed">—</dd>
+          <dt>Исполнитель</dt>
+          <dd id="movement-detail-assigned">—</dd>
         </div>
       </dl>
-
-      <div class="movement-detail" id="movement-detail-body">
-        <p class="empty">Загрузка…</p>
-      </div>
 
       <section class="movement-ai" id="movement-ai">
         <h3>Резюме ИИ-контролёра</h3>
         <p id="movement-ai-text">—</p>
-        <div id="movement-ai-items" class="movement-ai-items"></div>
       </section>
+
+      <div class="movement-detail" id="movement-detail-body">
+        <p class="empty">Загрузка…</p>
+      </div>
     </div>
 
     <footer class="drawer-foot movement-foot" id="movement-drawer-footer">
@@ -367,11 +366,16 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         </button>
       </div>
-      <div class="movement-foot-primary">
-        <button type="button" id="movement-recheck" class="btn btn-small btn-ghost" hidden>Отправить на проверку</button>
-        <button type="button" id="movement-cancel-edit" class="btn btn-small btn-ghost" hidden>Отмена</button>
-        <button type="button" id="movement-start-edit" class="btn btn-small" hidden>Внести результаты</button>
-        <button type="button" id="movement-complete" class="btn btn-small" hidden>Завершить подсчёт</button>
+      <div class="movement-foot-actions">
+        <div class="movement-foot-primary">
+          <button type="button" id="movement-recheck" class="btn btn-small btn-ghost" hidden>Отправить на проверку</button>
+          <button type="button" id="movement-cancel-edit" class="btn btn-small btn-ghost" hidden>Отмена</button>
+          <button type="button" id="movement-start-edit" class="btn btn-small" hidden>Внести результаты</button>
+          <button type="button" id="movement-complete" class="btn btn-small" hidden>Завершить подсчёт</button>
+        </div>
+        <button type="button" id="movement-focus-toggle" class="btn btn-small btn-ghost movement-focus-toggle" hidden>
+          Показать все задание на перемещение
+        </button>
       </div>
     </footer>
   </aside>

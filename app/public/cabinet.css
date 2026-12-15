@@ -654,8 +654,18 @@
 
 .movement-foot-icons {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.movement-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin-left: auto;
 }
 
 .movement-foot-primary {
@@ -664,9 +674,13 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-left: auto;
+  margin-left: 0;
   padding-left: 16px;
   border-left: 1px solid var(--line-soft, #e2e8e2);
+}
+
+.movement-foot-primary:not(:has(> .btn:not([hidden]))) {
+  display: none;
 }
 
 .movement-foot-primary .btn {
@@ -713,88 +727,113 @@
   color: #6b7a70;
 }
 
-.movement-group {
-  border: 1px solid #dfe8dd;
+/* Карточка партии в кабинете: одна карточка = товар + поставщик + поставка. */
+.movement-block {
+  padding: 0 14px 12px;
+  border: 1px solid #e3e9e2;
   border-radius: 12px;
-  overflow: hidden;
   background: #fff;
 }
 
-.movement-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 14px;
-  background: #eef6e8;
-  border-bottom: 1px solid #dfe8dd;
+.movement-block.is-attention {
+  border-color: #ecd9ac;
 }
 
-.movement-group-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #143d25;
-}
-
-.movement-item {
-  padding: 12px 14px;
-}
-
-.movement-item + .movement-item {
-  border-top: 1px dashed #e3ebe1;
-}
-
-.movement-item.is-discrepancy {
-  background: #fffaf0;
-}
-
-.movement-item.is-highlighted {
-  background: #f0f8e6;
-}
-
-.movement-item-head {
+.movement-block-head {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
+  padding: 12px 0 10px;
+  border-bottom: 1px solid #eef2ec;
 }
 
-.movement-item-head .cell-title {
-  display: block;
+.movement-block-verdicts {
+  padding-top: 8px;
+}
+
+.movement-location-name {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  color: #1d2a22;
 }
 
-.movement-item-head .cell-sub {
-  display: block;
-  margin-top: 2px;
+.movement-suppliers-block {
+  table-layout: fixed;
+}
+
+.movement-suppliers-block th:nth-child(1) {
+  width: 38%;
+}
+
+.movement-suppliers-block th:nth-child(2) {
+  width: 13%;
+}
+
+.movement-suppliers-block th:nth-child(3) {
+  width: 13%;
+}
+
+.movement-suppliers-block th:nth-child(4) {
+  width: 36%;
+}
+
+.movement-suppliers-block tfoot td {
+  padding-top: 8px;
+  border-top: 1px solid #e6eee4;
+  border-bottom: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #3f5245;
+  background: #fafcf8;
+}
+
+.movement-suppliers tr.is-attention > td {
+  background: #fff8ea;
+}
+
+.movement-suppliers tr.is-attention > td:first-child {
+  box-shadow: inset 3px 0 0 #d99a2b;
+}
+
+.movement-suppliers tr.is-over > td,
+.movement-suppliers tr.is-over .movement-actual-input {
+  background: #fdf6e6;
+}
+
+.movement-comment-input.is-required {
+  border-color: #d99a2b;
+  background: #fffdf6;
+}
+
+.movement-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.movement-item-title .cell-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.movement-meta-item {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
   font-size: 12px;
   color: #6b7a70;
-  overflow-wrap: anywhere;
 }
 
-.movement-item-totals {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  font-size: 12px;
-  color: #405a48;
-  white-space: nowrap;
-}
-
-.movement-item-plan {
-  font-weight: 600;
-}
-
-.movement-item-fact {
-  color: #1f6b3a;
-  font-weight: 600;
-}
-
-.movement-item-fact:empty {
-  display: none;
+.movement-item-title > * + *::before {
+  content: '·';
+  margin-right: 8px;
+  color: #b3c0b4;
+  font-weight: 400;
 }
 
 .movement-suppliers {
@@ -859,8 +898,50 @@
   resize: vertical;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Унификация таблиц в карточках кабинета                                    */
+/* ------------------------------------------------------------------------- */
+/* Состав заявки на возврат и таблица мест хранения в карточке задания
+   на перемещение должны выглядеть одинаково: одинаковые отступы, шрифты,
+   границы и выравнивание заголовков/ячеек. Стили ограничены кабинетом,
+   чтобы не менять портал поставщика и дашборд. */
+.drawer .detail-table {
+  font-size: 12.5px;
+}
+
+.drawer .detail-table th {
+  padding: 5px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #7a8a7f;
+  background: #f7faf6;
+  border-bottom: 1px solid #e6eee4;
+}
+
+.drawer .detail-table td {
+  padding: 6px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid #f0f4ef;
+}
+
+.drawer .detail-table .num {
+  text-align: right;
+}
+
+/* Вложенные строки с решением/причиной сохраняют отступ от края. */
+.drawer .detail-table tr.decision-row > td {
+  padding: 4px 8px 10px 44px;
+}
+
+.drawer .detail-table tr.reason-row > td,
+.drawer .detail-table tr.qty-comment-row > td {
+  padding: 0 8px 12px 44px;
+}
+
 .movement-ai {
-  margin-top: 18px;
+  margin: 0 0 18px;
   padding: 14px 16px;
   border-left: 4px solid #d99a2b;
   border-radius: 8px;
@@ -908,27 +989,12 @@
   color: #7a2f22;
 }
 
-.movement-ai-items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.movement-ai-item {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 12.5px;
-}
-
-.movement-ai-sku {
-  font-weight: 700;
-  color: #1d2a22;
-}
-
 .movement-ai-reason {
-  color: #8a5a00;
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef1ed;
+  color: #405a48;
   font-weight: 600;
 }
 
@@ -937,5 +1003,154 @@
 }
 
 .movement-ai-note {
+  margin-top: 6px;
   color: #5d6f63;
+}
+
+.movement-ai-verified {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f6b3a;
+}
+
+.movement-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #e3ebe1;
+  font-size: 12.5px;
+}
+
+/* Компактный блок «Итого к возврату поставщику» под таблицей партии. */
+.movement-block-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 10px;
+  padding: 12px 12px;
+  border: 1px solid #efd7a9;
+  border-radius: 10px;
+  background: #fffdf7;
+}
+
+.movement-block-total-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #5d4a24;
+}
+
+.movement-batch-total-input {
+  width: 110px;
+  padding: 6px 8px;
+  font: inherit;
+  text-align: right;
+  border: 1px solid #d9c7a2;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.movement-block-total-hint {
+  font-size: 12px;
+  color: #7a6a4a;
+}
+
+.movement-block-quick {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e3ebe1;
+}
+
+.movement-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.movement-batch-actions .btn {
+  white-space: nowrap;
+}
+
+.movement-batch-input {
+  width: 150px;
+  padding: 6px 8px;
+  font: inherit;
+  border: 1px solid #d9c7a2;
+  border-radius: 8px;
+  background: #fff;
+}
+
+/* Необязательный комментарий сотрудника к количеству к возврату. */
+.movement-batch-comment-field,
+.movement-block-total-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.movement-block-total-field {
+  flex: 1 1 240px;
+}
+
+.movement-batch-comment-label,
+.movement-block-total-field-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #7a6a4a;
+}
+
+.movement-batch-comment,
+.movement-block-total-comment {
+  width: 100%;
+  min-width: 200px;
+  padding: 6px 8px;
+  font: inherit;
+  border: 1px solid #d9c7a2;
+  border-radius: 8px;
+  background: #fff;
+  resize: vertical;
+}
+
+/* Пояснение о жёстком лимите возврата по плановому остатку партии. */
+.movement-batch-hint {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  color: #7a6a4a;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.movement-block-total .movement-block-total-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.movement-focus-toggle {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .movement-foot-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .movement-foot-primary {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .movement-focus-toggle {
+    margin-left: auto;
+  }
 }

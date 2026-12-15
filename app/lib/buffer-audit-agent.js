@@ -1,4 +1,10 @@
 const crypto = require('crypto');
+const {
+  loadMovementBatchStats,
+  computeMovementBatchStatuses,
+  applyMovementBatchStatuses,
+  syncMovementBatchCounts,
+} = require('./movement-batch-stats');
 
 // ---------------------------------------------------------------------------
 // Промежуточный слой между внутренними моделями БД и внешним ИИ-агентом (n8n).
@@ -154,6 +160,7 @@ function parseCallbackPayload(raw) {
       sku: entry.sku ? String(entry.sku) : null,
       verified_qty: verifiedQty,
       reason,
+      requires_manual_check: Boolean(entry.requires_manual_check),
       note: entry.note ? String(entry.note).slice(0, 4000) : null,
     };
   });
@@ -174,6 +181,55 @@ function parseCallbackPayload(raw) {
 function itemIsClean(item, requiresManualCheck) {
   const reason = item.reason || 'none';
   return reason === 'none' && !requiresManualCheck;
+}
+
+// ИИ возвращает verified_qty на строку задания, а внутри неё может быть
+// несколько поставщиков/партий. Распределяем подтверждённое количество
+// пропорционально факту (при нулевом факте — плану), сохраняя точную сумму.
+async function distributeVerifiedQty(
+  client,
+  movementId,
+  itemId,
+  verifiedQty
+) {
+  const { rows } = await client.query(
+    `SELECT id, plan_qty, actual_qty
+     FROM return_movement_item_supplier
+     WHERE movement_id = $1 AND item_id = $2
+     ORDER BY id`,
+    [movementId, itemId]
+  );
+  if (!rows.length) return;
+
+  let weights = rows.map((row) => Math.max(0, Number(row.actual_qty) || 0));
+  let totalWeight = weights.reduce((sum, value) => sum + value, 0);
+  if (totalWeight <= 0) {
+    weights = rows.map((row) => Math.max(0, Number(row.plan_qty) || 0));
+    totalWeight = weights.reduce((sum, value) => sum + value, 0);
+  }
+  if (totalWeight <= 0) {
+    weights = rows.map(() => 1);
+    totalWeight = rows.length;
+  }
+
+  const total = Math.max(0, Math.trunc(verifiedQty));
+  let allocated = 0;
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const qty =
+      index === rows.length - 1
+        ? Math.max(0, total - allocated)
+        : Math.floor((total * weights[index]) / totalWeight);
+    allocated += qty;
+
+    await client.query(
+      `UPDATE return_movement_item_supplier
+       SET verified_qty = $2
+       WHERE id = $1 AND movement_id = $3`,
+      [row.id, qty, movementId]
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -276,71 +332,75 @@ function createBufferAuditAdapter(options = {}) {
       }
 
       const { rows: itemRows } = await client.query(
-        `SELECT id, batch_ids
+        `SELECT id, batch_ids, plan_qty, warehouse_actual_qty
          FROM return_movement_item
          WHERE movement_id = $1`,
         [movementId]
       );
       const itemById = new Map(itemRows.map((row) => [String(row.id), row]));
 
-      const batchStatusById = new Map();
+      const doubtItemIds = new Set();
 
       for (const item of payload.items) {
         const row = itemById.get(item.item_id);
         if (!row) continue;
 
-        const clean = itemIsClean(item, payload.requiresManualCheck);
-        const nextStatus = clean ? 'awaiting_submission' : 'awaiting_confirmation';
+        const reason = item.reason || 'none';
+        // Ручная проверка нужна при явном флаге ИИ или подозрении на
+        // опечатку. Обычная недостача/брак при уверенном ответе не блокируют
+        // автоматическую отправку партии поставщику.
+        const requiresManualCheck =
+          Boolean(item.requires_manual_check) || reason === 'typo_suspected';
+        if (requiresManualCheck) doubtItemIds.add(String(row.id));
 
         await client.query(
           `UPDATE return_movement_item
            SET verified_qty = COALESCE($2, verified_qty),
                discrepancy_reason = $3,
-               ai_note = $4
-           WHERE id = $1 AND movement_id = $5`,
+               ai_note = $4,
+               requires_manual_check = $5
+           WHERE id = $1 AND movement_id = $6`,
           [
             row.id,
             item.verified_qty,
             item.reason,
             item.note,
+            requiresManualCheck,
             movementId,
           ]
         );
 
-        // Если одна партия встречается в нескольких строках, «ручной» статус
-        // имеет приоритет: он требует внимания сотрудника.
-        for (const batchId of row.batch_ids || []) {
-          const key = String(batchId);
-          const current = batchStatusById.get(key);
-          if (current === 'awaiting_confirmation') continue;
-          batchStatusById.set(key, nextStatus);
+        // Подтверждённое ИИ количество распределяем по строкам поставщиков,
+        // чтобы batch_count по каждой партии получил именно verified_qty,
+        // а не фактическое количество логиста.
+        if (item.verified_qty !== null && item.verified_qty !== undefined) {
+          await distributeVerifiedQty(
+            client,
+            movementId,
+            row.id,
+            Number(item.verified_qty) || 0
+          );
         }
       }
 
-      if (batchStatusById.size) {
-        const batchIds = [];
-        const statuses = [];
-        for (const [batchId, status] of batchStatusById) {
-          batchIds.push(Number(batchId));
-          statuses.push(status);
-        }
+      // Статусы и подтверждённый остаток считаем по каждой партии через все
+      // места хранения задания тем же правилом, что и при ручном завершении.
+      const { stats } = await loadMovementBatchStats(client, movementId);
+      const statusByBatch = computeMovementBatchStatuses(stats, doubtItemIds);
 
-        await client.query(
-          `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
-           SELECT v.batch_id, $3, v.status, 'ИИ-контролёр'
-           FROM unnest($1::bigint[], $2::text[]) AS v(batch_id, status)
-           JOIN stock_batch b ON b.id = v.batch_id
-           LEFT JOIN batch_status bs ON bs.batch_id = v.batch_id
-           WHERE b.facility_id = $3
-             AND COALESCE(bs.status, 'pending') IN ('stock_check')
-           ON CONFLICT (batch_id) DO UPDATE SET
-             facility_id = EXCLUDED.facility_id,
-             status = EXCLUDED.status,
-             updated_by = EXCLUDED.updated_by,
-             updated_at = now()`,
-          [batchIds, statuses, movement.facility_id]
-        );
-      }
+      await applyMovementBatchStatuses(
+        client,
+        stats,
+        statusByBatch,
+        movement.facility_id,
+        'ИИ-контролёр'
+      );
+      await syncMovementBatchCounts(
+        client,
+        stats,
+        'ИИ-контролёр',
+        movement.facility_id
+      );
 
       await client.query(
         `UPDATE return_movement

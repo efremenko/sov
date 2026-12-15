@@ -250,7 +250,13 @@
           <dt>Точка отгрузки</dt>
           <dd id="request-detail-shipping">—</dd>
         </div>
+        <div id="request-detail-decided-row" hidden>
+          <dt>Решение поставщика</dt>
+          <dd id="request-detail-decided">—</dd>
+        </div>
       </dl>
+
+      <p class="request-deadline-notice" id="request-drawer-deadline" hidden></p>
 
       <div class="table-wrap detail-wrap">
         <table class="detail-table detail-table-decisions">
@@ -283,8 +289,7 @@
       </div>
     </div>
 
-    <footer class="drawer-foot" id="request-drawer-footer" hidden>
-      <div class="decision-summary" id="request-drawer-summary">—</div>
+    <footer class="drawer-foot request-foot" id="request-drawer-footer" hidden>
       <a id="request-drawer-agreement" class="agreement-badge" hidden
          target="_blank" rel="noopener"></a>
     </footer>

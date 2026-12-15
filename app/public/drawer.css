@@ -274,6 +274,23 @@
   background: #fbfdf9;
 }
 
+/* В подвале карточки заявки остаётся только ссылка на соглашение. */
+.request-foot {
+  justify-content: flex-end;
+}
+
+/* Предупреждение о сроке принятия решения по заявке. */
+.request-deadline-notice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-left: 4px solid #d99a2b;
+  border-radius: 8px;
+  background: #fdf6e6;
+  color: #7a5b13;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 .decision-summary {
   min-width: 0;
   color: var(--muted);

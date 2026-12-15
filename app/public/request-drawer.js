@@ -105,6 +105,46 @@
       : created;
   }
 
+  // ФИО и контакты сотрудника поставщика, обработавшего заявку.
+  function renderDecisionAuthor(request) {
+    const row = q('request-detail-decided-row');
+    const value = q('request-detail-decided');
+    if (!row || !value) return;
+
+    const name = request.decided_by_name || request.supplier_contact_person || '';
+    const contact = request.decided_by_contact || '';
+
+    if (!request.decided_at || (!name && !contact)) {
+      row.hidden = true;
+      value.textContent = '—';
+      return;
+    }
+
+    row.hidden = false;
+    value.textContent = name && contact ? `${name} · ${contact}` : name || contact;
+  }
+
+  // Пока поставщик не принял решение, напоминаем о сроке: заявка будет
+  // согласована автоматически на следующий день.
+  function renderDeadlineNotice(request) {
+    const notice = q('request-drawer-deadline');
+    if (!notice) return;
+
+    if (request.status !== 'pending') {
+      notice.hidden = true;
+      notice.textContent = '';
+      return;
+    }
+
+    const deadline = new Date();
+    deadline.setDate(deadline.getDate() + 1);
+
+    notice.hidden = false;
+    notice.textContent =
+      `Решение по заявке необходимо принять до ${formatDate(deadline)} ` +
+      'включительно. Иначе она будет согласована автоматически.';
+  }
+
   function detailCell(content, className) {
     const node = document.createElement('td');
     if (className) node.className = className;
@@ -280,26 +320,21 @@
     q('request-detail-shipping').textContent =
       `${request.shipping_code} · ${request.shipping_address || request.shipping_name}`;
 
+    renderDecisionAuthor(request);
+    renderDeadlineNotice(request);
     renderRows(items);
 
-    const approved = items.filter((item) => item.decision === 'approved').length;
-    const rejected = items.filter((item) => item.decision === 'rejected').length;
-    const decided = request.decided_at
-      ? ` · решение от ${formatDate(request.decided_at)}`
-      : '';
-    const summary = q('request-drawer-summary');
-    summary.textContent =
-      `${requestStatusLabel(request.status)}: согласовано ${formatNumber(approved)} ` +
-      `из ${formatNumber(items.length)} поз. · отклонено ${formatNumber(rejected)} поз.` +
-      decided;
-
-    q('request-drawer-footer').hidden = false;
+    // В подвале карточки не дублируем решениие — оставляем только ссылку на
+    // соглашение (СОВ), если оно сформировано.
+    const footer = q('request-drawer-footer');
+    const agreement = q('request-drawer-agreement');
     fillAgreementLink(
-      q('request-drawer-agreement'),
+      agreement,
       request.agreement_pdf_url,
       request.agreement_number,
       request.agreement_date
     );
+    footer.hidden = !(agreement && !agreement.hidden && agreement.getAttribute('href'));
   }
 
   function showLoading() {
@@ -324,6 +359,13 @@
     q('request-drawer-status').hidden = true;
     q('request-detail-store').textContent = '—';
     q('request-detail-shipping').textContent = '—';
+    const decidedRow = q('request-detail-decided-row');
+    if (decidedRow) decidedRow.hidden = true;
+    const deadline = q('request-drawer-deadline');
+    if (deadline) {
+      deadline.hidden = true;
+      deadline.textContent = '';
+    }
     q('request-drawer-footer').hidden = true;
     q('request-drawer-agreement').hidden = true;
     showLoading();

@@ -30,8 +30,13 @@ const state = {
   total: 0,
   pageItems: [],
   selected: new Map(),
-  editing: false,
 };
+
+// Подсказка для заблокированного флажка: за одну операцию нельзя смешивать
+// позиции разных статусов.
+const MIXED_STATUS_HINT =
+  'За одну операцию можно выбрать позиции только одного статуса. ' +
+  'Снимите выделение, чтобы выбрать позиции другого статуса.';
 
 const money = new Intl.NumberFormat('ru-RU', {
   style: 'currency',
@@ -88,6 +93,18 @@ function itemStatus(item) {
 function itemStatusLabel(item) {
   const status = itemStatus(item);
   return (item && item.status_label) || STATUS_LABELS[status] || STATUS_LABELS.pending;
+}
+
+// Строку можно выбрать, если она ждёт отправки поставщику (даже если уже
+// привязана к заданию) либо ещё не включена в задание на перемещение.
+function isRowSelectable(item) {
+  return itemStatus(item) === 'awaiting_submission' || !item.movement_id;
+}
+
+// Позицию можно включить в новое задание на перемещение: она не привязана
+// к другому заданию и ещё не отправлена на согласование поставщику.
+function isMovementEligible(item) {
+  return !item.movement_id && itemStatus(item) !== 'awaiting_submission';
 }
 
 function statusClass(status) {
@@ -335,7 +352,6 @@ async function enterCabinet(store, employee) {
   state.q = '';
   state.offset = 0;
   state.selected.clear();
-  state.editing = false;
 
   saveSession();
   renderStoreBanner();
@@ -358,7 +374,6 @@ async function enterCabinet(store, employee) {
 
 function showLogin() {
   state.selected.clear();
-  state.editing = false;
   updateSelectionBar();
 
   $('cabinet-view').hidden = true;
@@ -525,7 +540,12 @@ function createMovementCell(item) {
   if (movementId) {
     const open = () => {
       if (typeof window.openMovementDrawer === 'function') {
-        window.openMovementDrawer(movementId, item.batch_id);
+        window.openMovementDrawer(movementId, {
+          batchId: item.batch_id,
+          supplyNumber: item.supply_number || '',
+          sku: item.sku || '',
+          productName: item.product_name || '',
+        });
       }
     };
     title.addEventListener('click', open);
@@ -562,6 +582,10 @@ function renderItems(data) {
   const body = $('items-body');
   body.replaceChildren();
 
+  // Статус уже выбранных позиций. Пока он есть, позиции других статусов
+  // выбрать нельзя — за одну операцию смешивать статусы запрещено.
+  const statusLock = selectedStatusKey();
+
   if (!state.pageItems.length) {
     const row = document.createElement('tr');
     const empty = cell('По выбранным фильтрам ничего не найдено', 'empty');
@@ -571,8 +595,8 @@ function renderItems(data) {
   } else {
     state.pageItems.forEach((item) => {
       const id = String(item.batch_id);
-      // Позиция уже закреплена за заданием — повторно выбрать её нельзя.
-      if (item.movement_id) state.selected.delete(id);
+      // Недоступные для выбора позиции не должны оставаться в выделении.
+      if (!isRowSelectable(item)) state.selected.delete(id);
       const isSelected = state.selected.has(id);
       const row = document.createElement('tr');
       if (isSelected) row.classList.add('is-selected');
@@ -591,11 +615,20 @@ function renderItems(data) {
       checkbox.dataset.batchId = id;
       checkbox.checked = isSelected;
       checkbox.setAttribute('aria-label', `Выбрать ${item.product_name}`);
-      if (item.movement_id) {
+      if (!isRowSelectable(item)) {
         checkbox.disabled = true;
         checkbox.checked = false;
+        checkbox.title = item.movement_id
+          ? `Позиция уже включена в задание ${item.movement_number || ''}`.trim()
+          : 'Позицию нельзя выбрать в текущем статусе';
+      } else if (statusLock && itemStatus(item) !== statusLock) {
+        // Уже выбрана позиция другого статуса — эту строку блокируем.
+        checkbox.disabled = true;
+        checkbox.checked = false;
+        checkbox.title = MIXED_STATUS_HINT;
+      } else if (item.movement_id) {
         checkbox.title =
-          `Позиция уже включена в задание ${item.movement_number || ''}`.trim();
+          'Позиция готова к отправке поставщику — можно выделить';
       }
       checkCell.append(checkbox);
 
@@ -660,7 +693,6 @@ function renderItems(data) {
 async function refresh(options = {}) {
   const { resetOffset = false } = options;
   if (resetOffset) state.offset = 0;
-  state.editing = false;
 
   setLoading(true);
   hideError();
@@ -688,6 +720,45 @@ function syncCheckboxes() {
     const row = checkbox.closest('tr');
     if (row) row.classList.toggle('is-selected', checked);
   });
+  updateRowCheckboxAvailability();
+}
+
+// Статус уже выбранных позиций (или null, если ничего не выбрано).
+// Используется, чтобы не смешивать статусы в одной операции.
+function selectedStatusKey() {
+  for (const item of state.selected.values()) {
+    return itemStatus(item);
+  }
+  return null;
+}
+
+// Блокирует флажки позиций с другим статусом, пока есть выделение. Так за одну
+// операцию нельзя смешать позиции разных статусов; снятие выделения
+// разблокирует их снова.
+function updateRowCheckboxAvailability() {
+  const lock = selectedStatusKey();
+  document.querySelectorAll('.row-check').forEach((checkbox) => {
+    const item = findPageItem(checkbox.dataset.batchId);
+    if (!item) return;
+
+    if (!isRowSelectable(item)) {
+      checkbox.disabled = true;
+      checkbox.checked = false;
+      return;
+    }
+
+    const blocked = Boolean(lock) && itemStatus(item) !== lock;
+    checkbox.disabled = blocked;
+    if (blocked) {
+      checkbox.checked = false;
+      checkbox.title = MIXED_STATUS_HINT;
+    } else if (item.movement_id) {
+      checkbox.title =
+        'Позиция готова к отправке поставщику — можно выделить';
+    } else {
+      checkbox.removeAttribute('title');
+    }
+  });
 }
 
 function updateSelectPage() {
@@ -703,18 +774,6 @@ function updateSelectPage() {
     checked.length > 0 && checked.length < checkboxes.length;
 }
 
-function updateRemainderEditability() {
-  document.querySelectorAll('.remainder-input').forEach((input) => {
-    const selected = state.selected.get(input.dataset.batchId);
-    const canEdit = Boolean(
-      state.editing && selected && itemStatus(selected) === 'awaiting_confirmation'
-    );
-    input.readOnly = !canEdit;
-    input.classList.toggle('is-editable', canEdit);
-    input.classList.remove('is-required');
-  });
-}
-
 function updateSelectionBar() {
   const items = [...state.selected.values()];
   const count = items.length;
@@ -724,9 +783,6 @@ function updateSelectionBar() {
   const stockCheckItems = items.filter(
     (item) => itemStatus(item) === 'stock_check'
   );
-  const confirmationItems = items.filter(
-    (item) => itemStatus(item) === 'awaiting_confirmation'
-  );
   const submissionItems = items.filter(
     (item) => itemStatus(item) === 'awaiting_submission'
   );
@@ -734,57 +790,61 @@ function updateSelectionBar() {
     (item) => itemStatus(item) === 'under_review'
   );
 
-  if (state.editing && confirmationItems.length === 0) {
-    state.editing = false;
-  }
-
   $('sel-count').textContent = formatNumber(count);
   $('sel-qty').textContent = formatNumber(qty);
   $('sel-cost').textContent = formatMoney(cost);
   $('selection-bar').hidden = count === 0;
   document.body.classList.toggle('has-selection', count > 0);
 
-  const editButton = $('edit-remainders');
-  const confirmButton = $('confirm-remainders');
   const submitButton = $('submit-approval');
+  const magicLinkButton = $('magic-link');
 
-  editButton.hidden =
-    confirmationItems.length === 0 && submissionItems.length === 0;
-  confirmButton.hidden =
-    confirmationItems.length === 0 && submissionItems.length === 0;
-  submitButton.hidden =
-    confirmationItems.length === 0 && submissionItems.length === 0;
+  // Позиции в статусе «Ожидает отправки на согласование поставщику» уже
+  // подсчитаны — остаётся только отправить их поставщику. Для такого набора
+  // показываем единственное действие и прячем «Создать задание».
+  const allSubmission =
+    items.length > 0 &&
+    items.every((item) => itemStatus(item) === 'awaiting_submission');
 
-  $('status-group').hidden = !(
-    !editButton.hidden ||
-    !confirmButton.hidden ||
-    !submitButton.hidden
-  );
+  const submissionReady =
+    allSubmission &&
+    items.every(
+      (item) => item.qty_counted !== null && item.qty_counted !== undefined
+    );
 
-  editButton.disabled = state.editing || confirmationItems.length === 0;
-  confirmButton.disabled = confirmationItems.length === 0;
-  submitButton.disabled = !(
-    items.length > 0 && submissionItems.length === items.length
-  );
+  submitButton.hidden = !allSubmission;
+  submitButton.disabled = !submissionReady;
+  submitButton.title = submissionReady
+    ? 'Перевести в статус «На согласовании»'
+    : 'Доступно после подтверждения остатков по всем выбранным позициям';
 
-  editButton.title = state.editing
-    ? 'Редактирование остатков уже включено'
-    : 'Разрешить редактирование остатков по выбранным позициям';
-  submitButton.title =
-    items.length > 0 && submissionItems.length === items.length
-      ? 'Перевести в статус «На согласовании»'
-      : 'Доступно после подтверждения остатков по всем выбранным позициям';
+  $('status-group').hidden = !allSubmission;
+
+  const movementReady =
+    items.length > 0 && items.every((item) => isMovementEligible(item));
+  const documentsGroup = $('documents-group');
+  // Создать задание можно только для позиций, ещё не отправленных поставщику.
+  if (documentsGroup) documentsGroup.hidden = allSubmission;
+
+  if (magicLinkButton) {
+    magicLinkButton.disabled = !movementReady;
+    magicLinkButton.title = movementReady
+      ? 'Сформировать задание на перемещение для выбранных позиций и передать логисту'
+      : 'Среди выбранных позиций есть уже включённые в задание или ' +
+        'отправленные на согласование';
+  }
 
   let hint = '';
   if (count > 0) {
-    if (state.editing) {
-      hint = 'Измените остатки и нажмите «Подтвердить остатки».';
-    } else if (confirmationItems.length) {
-      hint =
-        'Сверьте остатки. Чтобы изменить значения, нажмите «Редактировать остатки».';
-    } else if (submissionItems.length) {
-      hint =
-        'Остатки подтверждены. Отправьте позиции на согласование поставщику.';
+    if (allSubmission) {
+      const missingCount = submissionItems.some(
+        (item) =>
+          item.qty_counted === null || item.qty_counted === undefined
+      );
+      hint = missingCount
+        ? 'По части позиций не подтверждён остаток — ' +
+          'откройте задание и внесите результаты подсчёта.'
+        : 'Остатки подтверждены. Отправьте позиции на согласование поставщику.';
     } else if (underReviewItems.length) {
       hint = 'Позиции уже находятся на согласовании у поставщика.';
     } else if (stockCheckItems.length) {
@@ -800,8 +860,6 @@ function updateSelectionBar() {
 
   $('selection-hint').textContent = hint;
   $('selection-hint').hidden = !hint;
-
-  updateRemainderEditability();
 }
 
 function findPageItem(id) {
@@ -829,7 +887,15 @@ function applyStatusUpdates(rows) {
 
   state.pageItems.forEach(apply);
   state.selected.forEach(apply);
+
+  // После смены статуса часть строк могла стать недоступной для выбора.
+  [...state.selected.keys()].forEach((id) => {
+    const item = state.selected.get(id);
+    if (!item || !isRowSelectable(item)) state.selected.delete(id);
+  });
+
   updateStatusBadges();
+  updateRowCheckboxAvailability();
   updateSelectionBar();
 }
 
@@ -850,26 +916,6 @@ function markSelectedStockCheck() {
   if (changed) {
     updateStatusBadges();
     updateSelectionBar();
-  }
-}
-
-function startEditingRemainders() {
-  const items = [...state.selected.values()].filter(
-    (item) => itemStatus(item) === 'awaiting_confirmation'
-  );
-
-  if (!items.length) {
-    showError('Нет выбранных позиций, ожидающих подтверждения остатков');
-    return;
-  }
-
-  state.editing = true;
-  updateSelectionBar();
-
-  const first = document.querySelector('.remainder-input.is-editable');
-  if (first) {
-    first.focus();
-    first.select();
   }
 }
 
@@ -949,98 +995,6 @@ async function submitForApproval() {
   }
 }
 
-async function confirmRemainders() {
-  const items = [...state.selected.values()].filter(
-    (item) => itemStatus(item) === 'awaiting_confirmation'
-  );
-
-  if (!items.length) {
-    showError('Нет выбранных позиций, ожидающих подтверждения остатков');
-    return;
-  }
-
-  const payload = [];
-  for (const item of items) {
-    const id = String(item.batch_id);
-    const input = document.querySelector(
-      `.remainder-input[data-batch-id="${id}"]`
-    );
-    const raw = input ? String(input.value).trim() : String(effectiveQty(item));
-    const qty = Number(raw);
-
-    if (raw === '' || !Number.isInteger(qty) || qty < 0) {
-      if (input) input.classList.add('is-error');
-      showError(
-        `Укажите корректный остаток по позиции «${item.product_name}»`
-      );
-      return;
-    }
-
-    const received = Number(item.qty_received);
-    if (Number.isFinite(received) && qty > received) {
-      if (input) input.classList.add('is-error');
-      showError(
-        `Остаток по позиции «${item.product_name}» не может превышать ` +
-          `полученное количество (${formatNumber(received)} шт.)`
-      );
-      return;
-    }
-
-    payload.push({ batch_id: Number(item.batch_id), qty_counted: qty });
-  }
-
-  setLoading(true);
-  hideError();
-
-  try {
-    const data = await fetchJson('/api/cabinet/remainders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        facility_id: Number(state.facilityId),
-        employee_name: state.employee,
-        items: payload,
-      }),
-    });
-
-    const savedById = new Map(
-      (data.items || []).map((row) => [String(row.batch_id), row])
-    );
-
-    const applySaved = (item) => {
-      const saved = savedById.get(String(item.batch_id));
-      if (!saved) return;
-      item.qty_counted = saved.qty_counted;
-      item.counted_at = saved.counted_at;
-      item.status = saved.status;
-      item.status_label = saved.status_label;
-      item.status_updated_at = saved.status_updated_at;
-    };
-
-    state.pageItems.forEach(applySaved);
-    state.selected.forEach(applySaved);
-
-    document.querySelectorAll('.remainder-input').forEach((input) => {
-      const saved = savedById.get(input.dataset.batchId);
-      if (!saved) return;
-      input.value = String(saved.qty_counted);
-      input.classList.remove('is-error', 'is-required');
-      const item = findPageItem(input.dataset.batchId);
-      if (item) updateRowCost(item, input);
-    });
-
-    state.editing = false;
-    updateStatusBadges();
-    updateSelectionBar();
-    showToast(`Остатки подтверждены: ${formatNumber(payload.length)} поз.`);
-    await refreshCabinetFilters();
-  } catch (error) {
-    showError(error.message || 'Не удалось подтвердить остатки');
-  } finally {
-    setLoading(false);
-  }
-}
-
 function toggleItem(item, checked) {
   const id = String(item.batch_id);
   if (checked) {
@@ -1055,6 +1009,8 @@ function toggleItem(item, checked) {
     if (tr) tr.classList.toggle('is-selected', checked);
   }
 
+  // Пока есть выделение, флажки позиций других статусов блокируем.
+  updateRowCheckboxAvailability();
   updateSelectPage();
   updateSelectionBar();
 }
@@ -1128,6 +1084,15 @@ async function loadStaff(facilityId = state.facilityId) {
 async function sendMagicLink() {
   if (!state.selected.size) {
     showError('Сначала выберите хотя бы одну позицию');
+    return;
+  }
+
+  const selectedItems = [...state.selected.values()];
+  if (selectedItems.some((item) => !isMovementEligible(item))) {
+    showError(
+      'Среди выбранных позиций есть уже включённые в задание или ' +
+        'отправленные на согласование. Уберите их из выбора.'
+    );
     return;
   }
 
@@ -1257,8 +1222,14 @@ function bindEvents() {
   $('select-page').addEventListener('change', (event) => {
     const checked = event.target.checked;
 
+    // «Выбрать все» тоже не смешивает статусы: выделяем только строки того
+    // статуса, что у первой доступной позиции страницы.
+    const selectable = state.pageItems.filter(isRowSelectable);
+    const lock = selectable.length ? itemStatus(selectable[0]) : null;
+
     state.pageItems.forEach((item) => {
-      if (item.movement_id) return;
+      if (!isRowSelectable(item)) return;
+      if (checked && lock && itemStatus(item) !== lock) return;
       const id = String(item.batch_id);
       if (checked) {
         state.selected.set(id, { ...item });
@@ -1282,8 +1253,6 @@ function bindEvents() {
     refresh();
   });
 
-  $('edit-remainders').addEventListener('click', startEditingRemainders);
-  $('confirm-remainders').addEventListener('click', confirmRemainders);
   $('submit-approval').addEventListener('click', submitForApproval);
   $('magic-link').addEventListener('click', sendMagicLink);
 
@@ -1294,6 +1263,19 @@ function bindEvents() {
     }
   });
 }
+
+// Интерфейсы карточки задания используют эти функции для уведомлений и
+// обновления таблицы позиций после завершения подсчёта.
+// Важно: передаём саму функцию refresh, а не стрелку-обёртку, которая
+// обратилась бы к window.refresh (тот же глобальный binding) и ушла бы в
+// бесконечную рекурсию.
+window.refresh = refresh;
+window.showError = showError;
+window.showToast = showToast;
+window.copyText = copyText;
+// Карточка задания использует это, чтобы записать сотрудника кабинета
+// исполнителем при ручном вводе результатов подсчёта.
+window.getCabinetEmployee = () => state.employee;
 
 async function init() {
   bindEvents();
