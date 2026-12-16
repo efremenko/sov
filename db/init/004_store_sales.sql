@@ -1,5 +1,15 @@
 -- СОВ — демонстрационные партии и продажи в магазинах
 -- Запускается после 001–003. Пересоздаёт партии, продажи и остатки магазинов.
+--
+-- Продажи распределяются по профилям, чтобы получить все категории «дней без
+-- продаж»: есть партии без продаж, а есть с последней продажей 0–29, 30–59,
+-- 60–89 и 90+ дней назад.
+--
+-- Дополнительно для каждого магазина гарантированно создаётся минимум три
+-- позиции мёртвого стока (≥30 дней без продаж и ≥50 000 ₽ по связке
+-- «магазин + поставщик + товар»). Один из товаров приходит двумя поставками
+-- по разным ценам и датам — это демонстрация нескольких поставок одного
+-- товара в один магазин.
 
 BEGIN;
 
@@ -29,10 +39,12 @@ WHERE f.type_code = 'STORE'
   AND si.qty_received > 0;
 
 -- ---------------------------------------------------------------------------
--- Демонстрационные продажи и резервы
--- 20 % партий не продаются, 30 % продаются полностью, 50 % — частично.
--- Среди частично проданных половина имеет продажи за последние 30 дней,
--- половина — только старше 30 дней. Это и создаёт мёртвый сток.
+-- Демонстрационные продажи и резервы.
+-- Профили партии:
+--   20 % — без продаж;
+--   15 % — проданы полностью;
+--   65 % — проданы частично; возраст последней продажи задаётся отдельно:
+--           25 % до 30 дней, 25 % 30–59, 25 % 60–89, 25 % 90+ дней.
 -- ---------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -42,6 +54,7 @@ DECLARE
     v_reserved int;
     v_sellable int;
     v_sold int;
+    v_bucket int;
     v_last_age int;
     v_last_at timestamptz;
     v_start timestamptz;
@@ -67,11 +80,22 @@ BEGIN
 
         IF v_mode < 20 THEN
             v_sold := 0;
-        ELSIF v_mode < 50 THEN
+        ELSIF v_mode < 35 THEN
             v_sold := v_sellable;
         ELSE
             v_sold := GREATEST(1, (v_sellable * (10 + v_h % 80)) / 100);
             v_sold := LEAST(v_sold, v_sellable);
+        END IF;
+
+        -- Не оставляем «хвосты» в 1–2 шт: иначе партию нельзя разложить
+        -- по нескольким зонам и распределение хранения собьётся.
+        IF v_sold > 0
+           AND (b.qty_received - v_reserved - v_sold) BETWEEN 1 AND 2 THEN
+            IF b.qty_received - v_reserved >= 3 THEN
+                v_sold := b.qty_received - v_reserved - 3;
+            ELSE
+                v_sold := b.qty_received - v_reserved;
+            END IF;
         END IF;
 
         UPDATE stock_batch
@@ -81,12 +105,15 @@ BEGIN
 
         CONTINUE WHEN v_sold = 0;
 
-        IF v_mode < 50 THEN
-            v_last_age := (hashtext('sold-age-' || b.id) & 2147483647) % 90;
-        ELSIF v_mode < 75 THEN
-            v_last_age := (hashtext('active-age-' || b.id) & 2147483647) % 30;
+        v_bucket := (hashtext('age-' || b.id) & 2147483647) % 100;
+        IF v_bucket < 25 THEN
+            v_last_age := (hashtext('age-a-' || b.id) & 2147483647) % 30;
+        ELSIF v_bucket < 50 THEN
+            v_last_age := 30 + ((hashtext('age-b-' || b.id) & 2147483647) % 30);
+        ELSIF v_bucket < 75 THEN
+            v_last_age := 60 + ((hashtext('age-c-' || b.id) & 2147483647) % 30);
         ELSE
-            v_last_age := 31 + ((hashtext('dead-age-' || b.id) & 2147483647) % 90);
+            v_last_age := 90 + ((hashtext('age-d-' || b.id) & 2147483647) % 90);
         END IF;
 
         v_start := b.received_at + interval '2 hours';
@@ -151,6 +178,87 @@ BEGIN
 
             INSERT INTO sale_item (sale_id, batch_id, qty, unit_price)
             VALUES (v_sale_id, b.id, v_qty, v_price);
+        END LOOP;
+    END LOOP;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Гарантированные позиции мёртвого стока: минимум 3 связки «поставщик × товар»
+-- на каждый магазин, каждая стоимостью от 50 000 ₽. Первая связка приходит
+-- двумя поставками одного товара (разные цена и дата), чтобы показать
+-- несколько поставок одного товара в один магазин.
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    st record;
+    k int;
+    v_repeats int;
+    r int;
+    v_sup_no int;
+    v_sup bigint;
+    v_pid bigint;
+    v_cost numeric(12, 2);
+    v_qty int;
+    v_received timestamptz;
+    v_supply bigint;
+    v_item bigint;
+    v_target numeric := 60000;
+BEGIN
+    FOR st IN
+        SELECT id, code, row_number() OVER (ORDER BY code) AS rn
+        FROM facility WHERE type_code = 'STORE'
+        ORDER BY code
+    LOOP
+        FOR k IN 1..3 LOOP
+            v_repeats := CASE WHEN k = 1 THEN 2 ELSE 1 END;
+
+            v_sup_no := 1 + ((st.rn::int * 7 + k * 3) % 15);
+            SELECT id INTO v_sup FROM supplier
+            ORDER BY id OFFSET v_sup_no - 1 LIMIT 1;
+
+            -- Товар именно этого поставщика: id = supplier_no + 15 * m.
+            v_pid := v_sup_no + 15 * ((st.rn::int + k) % 5);
+
+            SELECT price_purchase INTO v_cost FROM product WHERE id = v_pid;
+            v_qty := CEIL(v_target / v_cost)::int;
+
+            FOR r IN 1..v_repeats LOOP
+                v_received := now()
+                    - interval '120 days'
+                    - ((r - 1) * 20 || ' days')::interval;
+                v_cost := round(
+                    (SELECT price_purchase FROM product WHERE id = v_pid)
+                    * (1.0 + (r - 1) * 0.05),
+                    2
+                );
+
+                INSERT INTO supply
+                    (number, supplier_id, facility_id, status, planned_at,
+                     shipped_at, received_at, invoice_number, total_amount)
+                VALUES
+                    ('П-90' || lpad(((st.rn::int - 1) * 3 + k)::text, 3, '0')
+                        || r::text,
+                     v_sup, st.id, 'received',
+                     v_received - interval '2 days', v_received - interval '1 day',
+                     v_received,
+                     'СФ-90' || lpad(((st.rn::int - 1) * 3 + k)::text, 3, '0')
+                        || r::text,
+                     v_qty * v_cost)
+                RETURNING id INTO v_supply;
+
+                INSERT INTO supply_item
+                    (supply_id, product_id, qty_planned, qty_received, purchase_price)
+                VALUES
+                    (v_supply, v_pid, v_qty, v_qty, v_cost)
+                RETURNING id INTO v_item;
+
+                INSERT INTO stock_batch
+                    (supply_item_id, facility_id, product_id, qty_received,
+                     qty_sold, qty_reserved, unit_cost, received_at)
+                VALUES
+                    (v_item, st.id, v_pid, v_qty, 0, 0, v_cost, v_received);
+            END LOOP;
         END LOOP;
     END LOOP;
 END;
