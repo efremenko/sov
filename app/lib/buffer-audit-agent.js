@@ -184,8 +184,10 @@ function itemIsClean(item, requiresManualCheck) {
 }
 
 // ИИ возвращает verified_qty на строку задания, а внутри неё может быть
-// несколько поставщиков/партий. Распределяем подтверждённое количество
-// пропорционально факту (при нулевом факте — плану), сохраняя точную сумму.
+// несколько поставщиков/партий. Фактическое количество распределяется
+// «каскадом» по поставкам в порядке убывания плана: сначала закрывается
+// самая крупная поставка, остаток — следующей. Пример: план 7 + 3, факт 8
+// даёт 7 + 1. Сверх плана не распределяется.
 async function distributeVerifiedQty(
   client,
   movementId,
@@ -196,32 +198,17 @@ async function distributeVerifiedQty(
     `SELECT id, plan_qty, actual_qty
      FROM return_movement_item_supplier
      WHERE movement_id = $1 AND item_id = $2
-     ORDER BY id`,
+     ORDER BY plan_qty DESC, id`,
     [movementId, itemId]
   );
   if (!rows.length) return;
 
-  let weights = rows.map((row) => Math.max(0, Number(row.actual_qty) || 0));
-  let totalWeight = weights.reduce((sum, value) => sum + value, 0);
-  if (totalWeight <= 0) {
-    weights = rows.map((row) => Math.max(0, Number(row.plan_qty) || 0));
-    totalWeight = weights.reduce((sum, value) => sum + value, 0);
-  }
-  if (totalWeight <= 0) {
-    weights = rows.map(() => 1);
-    totalWeight = rows.length;
-  }
+  let remaining = Math.max(0, Math.trunc(verifiedQty));
 
-  const total = Math.max(0, Math.trunc(verifiedQty));
-  let allocated = 0;
-
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    const qty =
-      index === rows.length - 1
-        ? Math.max(0, total - allocated)
-        : Math.floor((total * weights[index]) / totalWeight);
-    allocated += qty;
+  for (const row of rows) {
+    const plan = Math.max(0, Number(row.plan_qty) || 0);
+    const qty = Math.min(remaining, plan);
+    remaining -= qty;
 
     await client.query(
       `UPDATE return_movement_item_supplier

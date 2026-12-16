@@ -10,12 +10,17 @@ function effectiveQty(item) {
 
 // Порог 70% проверяется целочисленно: approved * 10 >= requested * 7.
 // Это исключает ошибки плавающей точки на границе 69.9% / 70.0%.
+// Ровно 70% проходит.
+function meetsShareThreshold(requested, approved) {
+  const req = Number(requested) || 0;
+  const app = Number(approved) || 0;
+  if (req <= 0 || app <= 0) return false;
+  return app * SHARE_DENOMINATOR >= req * SHARE_NUMERATOR;
+}
+
 function isEligible(item) {
   if (!item || item.decision !== 'approved') return false;
-  const requested = Number(item.qty) || 0;
-  const approved = effectiveQty(item);
-  if (requested <= 0 || approved <= 0) return false;
-  return approved * SHARE_DENOMINATOR >= requested * SHARE_NUMERATOR;
+  return meetsShareThreshold(item.qty, effectiveQty(item));
 }
 
 function groupKey(item) {
@@ -26,11 +31,12 @@ function groupKey(item) {
   ].join(':');
 }
 
-function groupEligible(items) {
+function groupEligible(items, options = {}) {
+  const requireThreshold = options.requireThreshold !== false;
   const groups = new Map();
 
   for (const item of items) {
-    if (!isEligible(item)) continue;
+    if (requireThreshold && !isEligible(item)) continue;
     if (!item.supplier_id || !item.shipping_facility_id || !item.shipping_method) {
       continue;
     }
@@ -103,6 +109,7 @@ module.exports = {
   SHARE_DENOMINATOR,
   effectiveQty,
   isEligible,
+  meetsShareThreshold,
   groupKey,
   groupEligible,
   agreementDateIso,

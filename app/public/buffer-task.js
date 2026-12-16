@@ -9,38 +9,7 @@ const state = {
   task: null,
   items: [],
   readOnly: false,
-  staffId: null,
-  staffList: [],
 };
-
-const STAFF_KEY = `sov:buffer-task:${token}:staff_id`;
-
-function getSavedStaffId() {
-  try {
-    const value = localStorage.getItem(STAFF_KEY);
-    return value ? Number(value) : null;
-  } catch (error) {
-    return null;
-  }
-}
-
-function saveStaffId(id) {
-  try {
-    localStorage.setItem(STAFF_KEY, String(id));
-  } catch (error) {
-    // приватный режим — работаем без сохранения
-  }
-}
-
-function clearSavedStaffId() {
-  try {
-    localStorage.removeItem(STAFF_KEY);
-  } catch (error) {
-    // ignore
-  }
-}
-
-state.staffId = getSavedStaffId();
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', {
   day: '2-digit',
@@ -92,10 +61,6 @@ function showState(title, text) {
   $('state-text').textContent = text;
   $('state-message').hidden = false;
   $('task-view').hidden = true;
-  const select = $('staff-select');
-  const blocked = $('staff-blocked');
-  if (select) select.hidden = true;
-  if (blocked) blocked.hidden = true;
 }
 
 function setLoading(isLoading) {
@@ -105,61 +70,11 @@ function setLoading(isLoading) {
 function hideAllScreens() {
   $('state-message').hidden = true;
   $('task-view').hidden = true;
-  $('staff-select').hidden = true;
-  $('staff-blocked').hidden = true;
 }
 
-function renderStaffOptions(list, selectedId) {
-  const box = $('staff-select-list');
-  box.replaceChildren();
-  (list || []).forEach((person) => {
-    const label = createEl('label', 'staff-option');
-    const radio = document.createElement('input');
-    radio.type = 'radio';
-    radio.name = 'staff-option';
-    radio.value = String(person.id);
-    radio.checked = String(person.id) === String(selectedId || '');
-    radio.addEventListener('change', () => {
-      const confirm = $('staff-select-confirm');
-      if (confirm) confirm.disabled = false;
-    });
-    const text = createEl('span', 'staff-option-text');
-    text.append(createEl('span', 'staff-option-name', person.full_name));
-    if (person.role) {
-      text.append(createEl('span', 'staff-option-role', person.role));
-    }
-    label.append(radio, text);
-    box.append(label);
-  });
-
-  return box;
-}
-
-function showStaffSelect(info) {
-  hideAllScreens();
-  state.staffList = Array.isArray(info.staff_list) ? info.staff_list : [];
-  $('staff-select').hidden = false;
-  $('staff-select-number').textContent = info.task_number
-    ? `№ ${info.task_number}`
-    : '';
-  const store = info.store_name || info.store_code || '';
-  $('staff-select-store').textContent = store;
-  renderStaffOptions(state.staffList, null);
-  $('staff-select-confirm').disabled = true;
-}
-
-function showStaffBlocked(data) {
-  hideAllScreens();
-  state.staffList = Array.isArray(data.staff_list) ? data.staff_list : [];
-  $('staff-blocked').hidden = false;
-  $('staff-blocked-text').textContent =
-    data.error || 'Задание уже взято в работу другим сотрудником.';
-}
-
-async function fetchTask(staffId) {
-  const query = staffId ? `?staff_id=${encodeURIComponent(staffId)}` : '';
+async function fetchTask() {
   const response = await fetch(
-    `/api/public/buffer-tasks/${encodeURIComponent(token)}${query}`,
+    `/api/public/buffer-tasks/${encodeURIComponent(token)}`,
     { cache: 'no-store' }
   );
 
@@ -171,38 +86,15 @@ async function fetchTask(staffId) {
   }
 
   if (response.ok) {
-    if (data && data.requires_staff_selection) {
-      showStaffSelect(data);
-      return null;
-    }
     return data;
   }
 
-  if (
-    response.status === 400 &&
-    data &&
-    data.code === 'INVALID_STAFF' &&
-    staffId
-  ) {
-    clearSavedStaffId();
-    state.staffId = null;
-    return fetchTask(null);
-  }
-
-  if (
-    response.status === 403 &&
-    data &&
-    (data.code === 'TASK_TAKEN' || data.code === 'NOT_ASSIGNED')
-  ) {
-    if (data.code === 'NOT_ASSIGNED') {
-      showStaffSelect(data);
-    } else {
-      showStaffBlocked(data);
-    }
-    return null;
-  }
-
-  if (response.status === 404) {
+  if (response.status === 403) {
+    showState(
+      'Задание недоступно',
+      (data && data.error) || 'Нет доступа к заданию.'
+    );
+  } else if (response.status === 404) {
     showState(
       'Задание не найдено',
       'Проверьте ссылку — возможно, она введена с ошибкой или задание удалено.'
@@ -655,7 +547,7 @@ function closeConfirm() {
 }
 
 async function reloadTask() {
-  const fresh = await fetchTask(state.staffId);
+  const fresh = await fetchTask();
   if (!fresh) return null;
   state.task = fresh.task;
   state.items = fresh.items;
@@ -680,7 +572,7 @@ function startPolling() {
   let attempts = 0;
   pollTimer = setInterval(async () => {
     attempts += 1;
-    const fresh = await fetchTask(state.staffId);
+    const fresh = await fetchTask();
     if (fresh) {
       state.task = fresh.task;
       state.items = fresh.items;
@@ -705,7 +597,6 @@ async function submit() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          staff_id: state.staffId,
           items: state.items.map((item) => {
             const suppliers = itemSuppliers(item);
             return {
@@ -735,8 +626,9 @@ async function submit() {
     if (!response.ok) {
       if (response.status === 403) {
         closeConfirm();
-        showStaffBlocked(
-          data || { error: 'Задание уже взято в работу другим сотрудником.' }
+        showState(
+          'Задание недоступно',
+          (data && data.error) || 'Нет доступа к заданию.'
         );
         return;
       }
@@ -782,10 +674,6 @@ async function init() {
   if (refreshBtn) {
     refreshBtn.addEventListener('click', reloadTask);
   }
-  $('staff-select-confirm').addEventListener('click', confirmStaffSelection);
-  $('staff-blocked-change').addEventListener('click', () => {
-    showStaffSelect({ staff_list: state.staffList });
-  });
   $('confirm-modal').addEventListener('click', (event) => {
     if (event.target === $('confirm-modal')) closeConfirm();
   });
@@ -794,7 +682,7 @@ async function init() {
   });
 
   setLoading(true);
-  const data = await fetchTask(state.staffId);
+  const data = await fetchTask();
   setLoading(false);
 
   if (!data) return;
@@ -804,21 +692,6 @@ async function init() {
   state.readOnly = Boolean(data.task.read_only);
 
   renderTask();
-}
-
-async function confirmStaffSelection() {
-  const checked = document.querySelector(
-    'input[name="staff-option"]:checked'
-  );
-  if (!checked) {
-    showError('Выберите сотрудника из списка');
-    return;
-  }
-  const id = Number(checked.value);
-  if (!Number.isInteger(id) || id <= 0) return;
-  state.staffId = id;
-  saveStaffId(id);
-  await reloadTask();
 }
 
 init();

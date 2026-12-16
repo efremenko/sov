@@ -1,6 +1,9 @@
 // Портал поставщика — заявки на возврат товаров.
 // Один экран: таблица заявок + выезжающая панель (Drawer) с составом.
 
+// Сотрудник портала поставщика — фиксированное имя.
+const SUPPLIER_EMPLOYEE = 'Петров П.П.';
+
 const SHIPPING_LABELS = {
   store: 'Магазин',
   rc: 'РЦ',
@@ -396,15 +399,13 @@ async function loadFilters() {
 
 function renderSupplierBanner() {
   $('supplier-name').textContent = state.supplierName || '—';
-  $('supplier-employee').textContent = state.employee
-    ? `Сотрудник: ${state.employee}`
-    : 'Сотрудник не указан';
+  $('supplier-employee').textContent = `Сотрудник: ${SUPPLIER_EMPLOYEE}`;
 }
 
-async function enterPortal(supplier, employee) {
+async function enterPortal(supplier) {
   state.supplierId = String(supplier.id);
   state.supplierName = supplier.name;
-  state.employee = employee || '';
+  state.employee = SUPPLIER_EMPLOYEE;
   state.shippingPoint = '';
   state.shippingFacility = '';
   state.status = '';
@@ -414,7 +415,6 @@ async function enterPortal(supplier, employee) {
   saveSupplierSession();
   renderSupplierBanner();
 
-  $('login-employee').value = state.employee;
   $('login-supplier').value = state.supplierId;
   $('login-view').hidden = true;
   $('supplier-view').hidden = false;
@@ -430,7 +430,6 @@ async function enterPortal(supplier, employee) {
 function showLogin() {
   $('supplier-view').hidden = true;
   $('login-view').hidden = false;
-  $('login-employee').value = state.employee;
   if (state.supplierId) {
     $('login-supplier').value = state.supplierId;
   }
@@ -1576,7 +1575,7 @@ async function submitDecision() {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items, employee_name: state.employee || '' }),
+        body: JSON.stringify({ items, employee_name: state.employee }),
       }
     );
 
@@ -1646,10 +1645,8 @@ function bindEvents() {
       return;
     }
 
-    const employee = $('login-employee').value.trim();
-
     try {
-      await enterPortal(supplier, employee);
+      await enterPortal(supplier);
     } catch (error) {
       showError(error.message || 'Не удалось открыть портал поставщика');
     }
@@ -1760,8 +1757,7 @@ async function init() {
       : null;
 
     if (supplier) {
-      state.employee = session.employee || '';
-      await enterPortal(supplier, state.employee);
+      await enterPortal(supplier);
     } else {
       showLogin();
     }

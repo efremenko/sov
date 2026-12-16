@@ -11,11 +11,21 @@ const { buildAgreementPdf } = require('./agreement-pdf');
 
 const DEFAULT_AGREEMENTS_DIR = path.join(__dirname, '..', 'storage', 'agreements');
 
+// Кандидаты в соглашение о возврате — позиции, которые уже прошли решение
+// поставщика:
+//   * supplier_approved — поставщик согласовал не менее 70 %, решение
+//     сотрудника не требуется, позиция сразу идёт в СОВ;
+//   * agreed_in_sov — поставщик согласовал меньше 70 %, сотрудник
+//     подтвердил включение позиции в СОВ.
+// Отбор идёт по статусу партии, а не по порогу: порог проверяется один раз,
+// в момент решения поставщика. Поэтому позиции с подтверждением сотрудника
+// попадают в СОВ независимо от доли согласованного количества.
 const CANDIDATE_QUERY = `
   SELECT
     i.id,
     i.request_id,
     i.line_no,
+    i.batch_id,
     i.qty,
     i.qty_approved,
     i.decision,
@@ -29,6 +39,7 @@ const CANDIDATE_QUERY = `
     r.facility_id,
     r.shipping_facility_id,
     r.shipping_method,
+    bs.status AS batch_status,
     sup.name AS supplier_name,
     sup.inn AS supplier_inn,
     sup.contact_person AS supplier_contact_person,
@@ -50,11 +61,13 @@ const CANDIDATE_QUERY = `
   JOIN supplier sup ON sup.id = r.supplier_id
   JOIN facility st ON st.id = r.facility_id
   JOIN facility sf ON sf.id = r.shipping_facility_id
+  LEFT JOIN batch_status bs ON bs.batch_id = i.batch_id
   LEFT JOIN stock_batch b ON b.id = i.batch_id
   LEFT JOIN supply_item si ON si.id = b.supply_item_id
   LEFT JOIN supply sp ON sp.id = si.supply_id
   WHERE i.decision = 'approved'
     AND i.agreement_id IS NULL
+    AND bs.status IN ('supplier_approved', 'agreed_in_sov')
   ORDER BY
     r.supplier_id,
     r.shipping_facility_id,
@@ -117,8 +130,40 @@ async function lockEligibleItems(client, group) {
   return group.items.filter((item) => locked.has(Number(item.id)));
 }
 
+// После включения позиций в соглашение партии переходят в терминальный
+// статус «Обработка завершена». Пишем историю перехода.
+async function completeBatches(client, items) {
+  const batchIds = [];
+  for (const item of items) {
+    const id = Number(item.batch_id);
+    if (Number.isInteger(id) && id > 0 && !batchIds.includes(id)) {
+      batchIds.push(id);
+    }
+  }
+  if (!batchIds.length) return;
+
+  await client.query(
+    `INSERT INTO batch_status_history
+       (batch_id, facility_id, from_status, to_status, reason, changed_by)
+     SELECT bs.batch_id, bs.facility_id, bs.status, 'processing_completed',
+            'agreement', 'СОВ'
+     FROM batch_status bs
+     WHERE bs.batch_id = ANY($1::bigint[])`,
+    [batchIds]
+  );
+
+  await client.query(
+    `UPDATE batch_status
+     SET status = 'processing_completed',
+         updated_by = 'СОВ',
+         updated_at = now()
+     WHERE batch_id = ANY($1::bigint[])`,
+    [batchIds]
+  );
+}
+
 async function createAgreementForGroup(pool, group, options) {
-  const { now, logger, dryRun } = options;
+  const { now, logger, dryRun, runId } = options;
   const client = await pool.connect();
   let filePath = null;
 
@@ -171,10 +216,10 @@ async function createAgreementForGroup(pool, group, options) {
       `INSERT INTO return_agreements
          (number, agreement_date, supplier_id, shipping_facility_id,
           shipping_method, total_sku, total_qty, total_net,
-          amount_in_words, file_path)
+          amount_in_words, file_path, run_id)
        VALUES
          ($1, $2, $3, $4, $5, $6, $7, $8::numeric,
-          $9, $10)
+          $9, $10, $11)
        RETURNING id`,
       [
         number,
@@ -187,6 +232,7 @@ async function createAgreementForGroup(pool, group, options) {
         totals.totalNet.toFixed(2),
         totals.amountInWords,
         relativePath,
+        runId || null,
       ]
     );
     const agreementId = agreementRows[0].id;
@@ -205,6 +251,8 @@ async function createAgreementForGroup(pool, group, options) {
         `${update.rowCount} из ${items.length}`
       );
     }
+
+    await completeBatches(client, items);
 
     await client.query('COMMIT');
 
@@ -233,6 +281,36 @@ async function createAgreementForGroup(pool, group, options) {
   }
 }
 
+async function startRun(pool) {
+  const { rows } = await pool.query(
+    `INSERT INTO agreement_runs (status) VALUES ('running') RETURNING id`
+  );
+  return rows[0].id;
+}
+
+async function finishRun(pool, runId, result) {
+  if (!runId) return;
+  const status = result.failed > 0 ? 'failed' : 'success';
+  await pool.query(
+    `UPDATE agreement_runs
+     SET status = $2,
+         finished_at = now(),
+         groups_count = $3,
+         created_count = $4,
+         failed_count = $5,
+         summary = $6::jsonb
+     WHERE id = $1`,
+    [
+      runId,
+      status,
+      result.groups,
+      result.created,
+      result.failed,
+      JSON.stringify({ numbers: result.numbers || [] }),
+    ]
+  );
+}
+
 async function runAgreements(options = {}) {
   const pool = options.pool;
   if (!pool) throw new Error('Не передан пул PostgreSQL');
@@ -254,10 +332,15 @@ async function runAgreements(options = {}) {
     }
 
     const { rows: candidates } = await lockClient.query(CANDIDATE_QUERY);
-    const groups = groupEligible(candidates);
+    const groups = groupEligible(candidates, { requireThreshold: false });
 
     if (!groups.length) {
       logger.log('[agreements] нет позиций для формирования соглашений');
+      if (!dryRun) {
+        const runId = await startRun(pool);
+        await finishRun(pool, runId, { groups: 0, created: 0, failed: 0 });
+        return { groups: 0, created: 0, failed: 0, runId, skipped: false };
+      }
       return { groups: 0, created: 0, failed: 0, skipped: false };
     }
 
@@ -285,8 +368,10 @@ async function runAgreements(options = {}) {
       };
     }
 
+    const runId = await startRun(pool);
     let created = 0;
     let failed = 0;
+    const numbers = [];
 
     for (const group of groups) {
       try {
@@ -294,8 +379,12 @@ async function runAgreements(options = {}) {
           now,
           logger,
           dryRun,
+          runId,
         });
-        if (result.created) created += 1;
+        if (result.created) {
+          created += 1;
+          if (result.number) numbers.push(result.number);
+        }
       } catch (error) {
         failed += 1;
         const first = group.items[0];
@@ -307,11 +396,13 @@ async function runAgreements(options = {}) {
       }
     }
 
+    await finishRun(pool, runId, { groups: groups.length, created, failed, numbers });
+
     logger.log(
       `[agreements] завершено: создано ${created}, ошибок ${failed}`
     );
 
-    return { groups: groups.length, created, failed };
+    return { groups: groups.length, created, failed, runId, numbers };
   } finally {
     if (locked) {
       await lockClient
@@ -322,8 +413,23 @@ async function runAgreements(options = {}) {
   }
 }
 
+// Время последнего успешного прогона. Нужно для догоняющего запуска:
+// он допускается только если с прошлого успеха прошло больше недели,
+// иначе СОВ формировался бы при каждом старте приложения.
+async function lastSuccessfulRunAt(pool) {
+  const { rows } = await pool.query(
+    `SELECT finished_at
+     FROM agreement_runs
+     WHERE status = 'success'
+     ORDER BY finished_at DESC NULLS LAST
+     LIMIT 1`
+  );
+  return rows[0] ? rows[0].finished_at : null;
+}
+
 module.exports = {
   runAgreements,
   agreementsDir,
+  lastSuccessfulRunAt,
   CANDIDATE_QUERY,
 };

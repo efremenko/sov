@@ -57,9 +57,10 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-СОВ <noreply@${APP_DOMAIN}>}
       DEFAULT_WAREHOUSE_EMAIL: ${DEFAULT_WAREHOUSE_EMAIL:-sklad@local.test}
-      AGREEMENTS_CRON: ${AGREEMENTS_CRON:-0 3 * * *}
+      AGREEMENTS_CRON: ${AGREEMENTS_CRON:-0 0 * * 1}
       AGREEMENTS_CRON_ENABLED: ${AGREEMENTS_CRON_ENABLED:-true}
       AGREEMENTS_TIMEZONE: ${AGREEMENTS_TIMEZONE:-Europe/Moscow}
+      AUTO_APPROVE_CRON: ${AUTO_APPROVE_CRON:-10 * * * *}
       AGREEMENTS_DIR: /app/storage/agreements
     volumes:
       # Постоянный том для сгенерированных PDF соглашений (СОВ).

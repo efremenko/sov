@@ -85,13 +85,10 @@
     return area;
   }
 
-  // Сотрудник кабинета, вошедший в систему. Задания, оформленные вручную,
-  // должны сохранять именно его как исполнителя.
+  // Сотрудник кабинета фиксирован: задания, оформленные вручную, сохраняют
+  // именно его как исполнителя.
   function cabinetEmployee() {
-    if (typeof window.getCabinetEmployee === 'function') {
-      return window.getCabinetEmployee() || '';
-    }
-    return '';
+    return 'Иванов И.И.';
   }
 
   // Магазин в формате дашборда: «ST-033 · Новосибирск, ул. Советская, д. 65».
@@ -147,7 +144,7 @@
 
     q('movement-detail-store').textContent = storeLabel(movement);
     q('movement-detail-author').textContent =
-      movement.staff_name || movement.employee_name || '—';
+      movement.employee_name || '—';
     q('movement-detail-assigned').textContent =
       movement.assigned_staff_name || '—';
 
@@ -320,7 +317,7 @@
   }
 
   // Человекочитаемое место хранения без технического кода зоны:
-  // «ТЗ-01 · Торговый зал · витрина» → «Торговый зал · Витрина».
+  // «А-1 · Торговый зал · зона А-1» → «Торговый зал · Зона А-1».
   function locationTitle(item) {
     const code = String((item && item.location_code) || '').trim();
     let name = String((item && item.location) || '').trim();

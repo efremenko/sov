@@ -1,5 +1,8 @@
 const SESSION_KEY = 'sov.cabinet.session';
 
+// Автор задания/заявки из кабинета магазина — фиксированное имя.
+const CABINET_EMPLOYEE = 'Иванов И.И.';
+
 const STATUS_LABELS = {
   pending: 'Ожидает обработки',
   stock_check: 'Уточнение стока',
@@ -337,15 +340,13 @@ function renderStoreBanner() {
   $('store-code').textContent = store ? store.code : '—';
   $('store-address').textContent = store ? store.address : '—';
   $('store-city').textContent = store ? store.city : '—';
-  $('store-employee').textContent = state.employee
-    ? `Сотрудник: ${state.employee}`
-    : 'Сотрудник не указан';
+  $('store-employee').textContent = `Сотрудник: ${CABINET_EMPLOYEE}`;
 }
 
-async function enterCabinet(store, employee) {
+async function enterCabinet(store) {
   state.facilityId = String(store.id);
   state.facility = store;
-  state.employee = employee || '';
+  state.employee = CABINET_EMPLOYEE;
   state.supplier = '';
   state.category = '';
   state.status = '';
@@ -356,7 +357,6 @@ async function enterCabinet(store, employee) {
   saveSession();
   renderStoreBanner();
 
-  $('login-employee').value = state.employee;
   $('login-facility').value = state.facilityId;
   $('login-view').hidden = true;
   $('cabinet-view').hidden = false;
@@ -368,7 +368,6 @@ async function enterCabinet(store, employee) {
   $('filter-search').value = '';
 
   await loadCabinetFilters();
-  await loadStaff();
   await refresh({ resetOffset: true });
 }
 
@@ -379,7 +378,6 @@ function showLogin() {
   $('cabinet-view').hidden = true;
   $('login-view').hidden = false;
   $('selection-bar').hidden = true;
-  $('login-employee').value = state.employee;
   if (state.facilityId) {
     $('login-facility').value = state.facilityId;
   }
@@ -1061,26 +1059,6 @@ async function copyText(text) {
   }
 }
 
-async function loadStaff(facilityId = state.facilityId) {
-  if (!facilityId) return;
-  try {
-    const data = await fetchJson(
-      `/api/cabinet/staff?facility=${encodeURIComponent(facilityId)}`
-    );
-    const list = $('staff-list');
-    if (!list) return;
-    list.replaceChildren();
-    (data.staff || []).forEach((person) => {
-      const option = document.createElement('option');
-      option.value = person.full_name;
-      option.label = person.email;
-      list.append(option);
-    });
-  } catch (error) {
-    // справочник сотрудников необязателен
-  }
-}
-
 async function sendMagicLink() {
   if (!state.selected.size) {
     showError('Сначала выберите хотя бы одну позицию');
@@ -1164,21 +1142,14 @@ function bindEvents() {
       return;
     }
 
-    const employee = $('login-employee').value.trim();
-
     try {
-      await enterCabinet(store, employee);
+      await enterCabinet(store);
     } catch (error) {
       showError(error.message || 'Не удалось открыть личный кабинет');
     }
   });
 
   $('change-store').addEventListener('click', showLogin);
-
-  $('login-facility').addEventListener('change', (event) => {
-    // Подсказки сотрудников нужны ещё на экране входа.
-    loadStaff(event.target.value);
-  });
 
   $('filter-supplier').addEventListener('change', (event) => {
     state.supplier = event.target.value;
@@ -1273,9 +1244,8 @@ window.refresh = refresh;
 window.showError = showError;
 window.showToast = showToast;
 window.copyText = copyText;
-// Карточка задания использует это, чтобы записать сотрудника кабинета
-// исполнителем при ручном вводе результатов подсчёта.
-window.getCabinetEmployee = () => state.employee;
+// Сотрудник кабинета фиксирован — карточка задания берёт его как исполнителя.
+window.getCabinetEmployee = () => CABINET_EMPLOYEE;
 
 async function init() {
   bindEvents();
@@ -1291,9 +1261,8 @@ async function init() {
       : null;
 
     if (store) {
-      state.employee = session.employee || '';
       try {
-        await enterCabinet(store, state.employee);
+        await enterCabinet(store);
       } catch (error) {
         showLogin();
         showError(error.message || 'Не удалось открыть личный кабинет');

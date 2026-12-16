@@ -6,8 +6,8 @@ const nodemailer = require('nodemailer');
 const cron = require('node-cron');
 const { Pool } = require('pg');
 
-const { runAgreements, agreementsDir } = require('./lib/agreement-runner');
-const { checkAgreementAccess } = require('./lib/agreement-rules');
+const { runAgreements, agreementsDir, lastSuccessfulRunAt } = require('./lib/agreement-runner');
+const { checkAgreementAccess, meetsShareThreshold } = require('./lib/agreement-rules');
 const { buildReturnRequestNumber } = require('./lib/return-request-number');
 const {
   createBufferAuditAdapter,
@@ -63,10 +63,28 @@ const RETURN_STATUSES = {
   under_review: 'На согласовании',
   supplier_approved: 'Согласовано поставщиком',
   supplier_rejected: 'Отклонено поставщиком',
+  agreed_in_sov: 'Согласовано в СОВ',
+  returned_to_sale: 'Возвращена в продажу',
+  processing_completed: 'Обработка завершена',
 };
 
 function statusLabel(status) {
   return RETURN_STATUSES[status] || RETURN_STATUSES.pending;
+}
+
+// Фиксированные ФИО. Справочник сотрудников и выбор исполнителя убраны:
+// в кабинете магазина работает Иванов И.И., задание в буферной зоне выполняет
+// Сидоров С.С., решения по заявкам в портале поставщика принимает Петров П.П.
+const CABINET_EMPLOYEE = 'Иванов И.И.';
+const TASK_EXECUTOR = 'Сидоров С.С.';
+const SUPPLIER_EMPLOYEE = 'Петров П.П.';
+
+// Имя сотрудника кабинета из тела запроса; при отсутствии — фиксированное.
+function cabinetEmployeeName(body) {
+  const raw = body && typeof body.employee_name === 'string'
+    ? body.employee_name.trim().slice(0, 120)
+    : '';
+  return raw || CABINET_EMPLOYEE;
 }
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', {
@@ -124,6 +142,56 @@ function statusRows(rows) {
     status_label: statusLabel(row.status),
     status_updated_at: row.status_updated_at,
   }));
+}
+
+// Меняет статус партий и пишет историю перехода. Используется в решениях
+// поставщика и сотрудника, при автосогласовании и формировании СОВ.
+// entries: [{ batchId, facilityId, status, reason }].
+async function setBatchStatuses(client, entries, changedBy) {
+  const batchIds = [];
+  const facilityIds = [];
+  const statuses = [];
+  const reasons = [];
+
+  for (const entry of entries || []) {
+    const id = Number(entry && entry.batchId);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    batchIds.push(id);
+    facilityIds.push(Number(entry.facilityId) || null);
+    statuses.push(entry.status);
+    reasons.push(entry.reason || null);
+  }
+  if (!batchIds.length) return 0;
+
+  await client.query(
+    `INSERT INTO batch_status_history
+       (batch_id, facility_id, from_status, to_status, reason, changed_by)
+     SELECT bs.batch_id, bs.facility_id, bs.status, v.to_status, v.reason,
+            NULLIF($4, '')
+     FROM unnest($1::bigint[], $2::text[], $3::text[])
+          AS v(batch_id, to_status, reason)
+     JOIN batch_status bs ON bs.batch_id = v.batch_id
+     WHERE bs.status IS DISTINCT FROM v.to_status`,
+    [batchIds, statuses, reasons, changedBy || '']
+  );
+
+  await client.query(
+    `INSERT INTO batch_status
+       (batch_id, facility_id, status, reason, updated_by)
+     SELECT v.batch_id, v.facility_id, v.status, v.reason, NULLIF($5, '')
+     FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::text[])
+          AS v(batch_id, facility_id, status, reason)
+     JOIN stock_batch b ON b.id = v.batch_id
+     ON CONFLICT (batch_id) DO UPDATE SET
+       facility_id = EXCLUDED.facility_id,
+       status = EXCLUDED.status,
+       reason = EXCLUDED.reason,
+       updated_by = EXCLUDED.updated_by,
+       updated_at = now()`,
+    [batchIds, facilityIds, statuses, reasons, changedBy || '']
+  );
+
+  return batchIds.length;
 }
 
 async function listBatchStatuses(facilityId, batchIds) {
@@ -232,7 +300,8 @@ function statusOrderClause() {
   return "ORDER BY CASE status WHEN 'pending' THEN 1 WHEN 'stock_check' THEN 2 " +
     "WHEN 'awaiting_confirmation' THEN 3 WHEN 'awaiting_submission' THEN 4 " +
     "WHEN 'under_review' THEN 5 WHEN 'supplier_approved' THEN 6 " +
-    "WHEN 'supplier_rejected' THEN 7 END";
+    "WHEN 'supplier_rejected' THEN 7 WHEN 'agreed_in_sov' THEN 8 " +
+    "WHEN 'returned_to_sale' THEN 9 WHEN 'processing_completed' THEN 10 END";
 }
 
 app.get('/api/filters', async (req, res, next) => {
@@ -702,10 +771,7 @@ app.put('/api/cabinet/items/:batchId/remainder', async (req, res, next) => {
       );
     }
 
-    const employeeName =
-      typeof (req.body || {}).employee_name === 'string'
-        ? req.body.employee_name.trim().slice(0, 120)
-        : '';
+    const employeeName = cabinetEmployeeName(req.body);
 
     const { rows: saved } = await pool.query(
       `INSERT INTO batch_count (batch_id, facility_id, qty_counted, counted_by)
@@ -766,10 +832,7 @@ app.post('/api/cabinet/remainders', async (req, res, next) => {
     }
 
     const ids = items.map((item) => item.batchId);
-    const employeeName =
-      typeof body.employee_name === 'string'
-        ? body.employee_name.trim().slice(0, 120)
-        : '';
+    const employeeName = cabinetEmployeeName(body);
 
     const client = await pool.connect();
     let saved = [];
@@ -962,8 +1025,8 @@ async function createReturnRequests(client, facilityId, batchIds) {
     const { rows: requestRows } = await client.query(
       `INSERT INTO supplier_return_request
          (number, supplier_id, facility_id, return_movement_id,
-          shipping_method, shipping_facility_id)
-       VALUES ($1, $2, $3, $4, $5, $6)
+          shipping_method, shipping_facility_id, auto_approve_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now() + interval '3 days')
        RETURNING id`,
       [
         number,
@@ -1046,10 +1109,7 @@ app.post('/api/cabinet/items/status', async (req, res, next) => {
     }
 
     const ids = normalizeBatchIds(body.batch_ids);
-    const employeeName =
-      typeof body.employee_name === 'string'
-        ? body.employee_name.trim().slice(0, 120)
-        : '';
+    const employeeName = cabinetEmployeeName(body);
 
     const client = await pool.connect();
     let createdRequests = [];
@@ -1107,16 +1167,14 @@ app.post('/api/cabinet/items/status', async (req, res, next) => {
         }
       }
 
-      await client.query(
-        `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
-         SELECT v.batch_id, $2, $3, NULLIF($4, '')
-         FROM unnest($1::bigint[]) AS v(batch_id)
-         ON CONFLICT (batch_id) DO UPDATE SET
-           facility_id = EXCLUDED.facility_id,
-           status = EXCLUDED.status,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = now()`,
-        [ids, facilityId, transition.to, employeeName]
+      await setBatchStatuses(
+        client,
+        rows.map((row) => ({
+          batchId: row.id,
+          facilityId,
+          status: transition.to,
+        })),
+        employeeName
       );
 
       // Отправка на согласование не только меняет статус позиций, но и
@@ -1141,7 +1199,230 @@ app.post('/api/cabinet/items/status', async (req, res, next) => {
   }
 });
 
-const TARGET_ZONE = 'БУФЕР-ВОЗВРАТ-01';
+// Загрузка строк заявки для решения сотрудника: вместе с партией, статусом
+// и причиной статуса.
+async function loadEmployeeDecisionItems(client, itemIds) {
+  if (!itemIds.length) return [];
+  const { rows } = await client.query(
+    `SELECT
+       i.id,
+       i.batch_id,
+       i.product_name,
+       i.employee_decision,
+       b.facility_id,
+       COALESCE(bs.status, 'pending') AS status,
+       bs.reason
+     FROM supplier_return_request_item i
+     JOIN stock_batch b ON b.id = i.batch_id
+     LEFT JOIN batch_status bs ON bs.batch_id = i.batch_id
+     WHERE i.id = ANY($1::bigint[])`,
+    [itemIds]
+  );
+  return rows;
+}
+
+function assertFacility(items, facilityId) {
+  const foreign = items.find(
+    (row) => Number(row.facility_id) !== Number(facilityId)
+  );
+  if (foreign) {
+    throw httpError(400, 'Позиция принадлежит другому магазину');
+  }
+}
+
+// Сотрудник подтверждает включение позиции в СОВ после того, как поставщик
+// согласовал меньше 70 % (статус awaiting_confirmation, причина
+// supplier_partial). Позиция получает статус agreed_in_sov.
+app.post('/api/cabinet/return-request-items/confirm-sov', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const facilityId = parseId(body.facility_id);
+    if (!facilityId) throw httpError(400, 'Не указан магазин');
+
+    const itemIds = normalizeBatchIds(body.item_ids);
+    const employeeName = cabinetEmployeeName(body);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const items = await loadEmployeeDecisionItems(client, itemIds);
+      if (items.length !== itemIds.length) {
+        throw httpError(400, 'Часть позиций недоступна. Обновите список');
+      }
+      assertFacility(items, facilityId);
+
+      const wrong = items.find(
+        (row) =>
+          row.status !== 'awaiting_confirmation' ||
+          row.reason !== 'supplier_partial'
+      );
+      if (wrong) {
+        throw httpError(
+          400,
+          `Позиция «${wrong.product_name}» не может быть подтверждена в СОВ`
+        );
+      }
+
+      await setBatchStatuses(
+        client,
+        items.map((row) => ({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'agreed_in_sov',
+        })),
+        employeeName
+      );
+
+      await client.query(
+        `UPDATE supplier_return_request_item
+         SET employee_decision = 'confirm_sov', employee_decided_at = now()
+         WHERE id = ANY($1::bigint[])`,
+        [items.map((row) => Number(row.id))]
+      );
+
+      await client.query('COMMIT');
+      res.json({ ok: true, status: 'agreed_in_sov' });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Возврат выбранных позиций в продажу. Доступен для позиций, ожидающих
+// отправки, и для позиций, ожидающих подтверждения (любая причина).
+app.post('/api/cabinet/return-request-items/return-to-sale', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const facilityId = parseId(body.facility_id);
+    if (!facilityId) throw httpError(400, 'Не указан магазин');
+
+    const itemIds = normalizeBatchIds(body.item_ids);
+    const employeeName = cabinetEmployeeName(body);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const items = await loadEmployeeDecisionItems(client, itemIds);
+      if (items.length !== itemIds.length) {
+        throw httpError(400, 'Часть позиций недоступна. Обновите список');
+      }
+      assertFacility(items, facilityId);
+
+      const allowed = new Set(['awaiting_submission', 'awaiting_confirmation']);
+      const wrong = items.find((row) => !allowed.has(row.status));
+      if (wrong) {
+        throw httpError(
+          400,
+          `Позиция «${wrong.product_name}» не может быть возвращена в продажу`
+        );
+      }
+
+      await setBatchStatuses(
+        client,
+        items.map((row) => ({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'returned_to_sale',
+        })),
+        employeeName
+      );
+
+      await client.query(
+        `UPDATE supplier_return_request_item
+         SET employee_decision = 'return_to_sale', employee_decided_at = now()
+         WHERE id = ANY($1::bigint[])`,
+        [items.map((row) => Number(row.id))]
+      );
+
+      await client.query('COMMIT');
+      res.json({ ok: true, status: 'returned_to_sale' });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Возврат в продажу прямо из карточки задания: после сохранения результатов
+// сотрудник может вернуть выбранные позиции, не открывая задание повторно.
+app.post('/api/cabinet/movements/:id/return-to-sale', async (req, res, next) => {
+  const movementId = parseId(req.params.id);
+  if (!movementId) return next(httpError(400, 'Некорректный номер задания'));
+
+  try {
+    const body = req.body || {};
+    const batchIds = normalizeBatchIds(body.batch_ids);
+    const employeeName = cabinetEmployeeName(body);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: movementRows } = await client.query(
+        `SELECT id, facility_id FROM return_movement WHERE id = $1 FOR UPDATE`,
+        [movementId]
+      );
+      const movement = movementRows[0];
+      if (!movement) throw httpError(404, 'Задание не найдено');
+
+      const { rows: items } = await client.query(
+        `SELECT b.id AS batch_id, b.facility_id, p.name AS product_name,
+                COALESCE(bs.status, 'pending') AS status
+         FROM stock_batch b
+         JOIN product p ON p.id = b.product_id
+         LEFT JOIN batch_status bs ON bs.batch_id = b.id
+         WHERE b.id = ANY($1::bigint[])
+           AND b.facility_id = $2`,
+        [batchIds, movement.facility_id]
+      );
+      if (items.length !== batchIds.length) {
+        throw httpError(400, 'Часть позиций недоступна. Обновите список');
+      }
+
+      const allowed = new Set(['awaiting_submission', 'awaiting_confirmation']);
+      const wrong = items.find((row) => !allowed.has(row.status));
+      if (wrong) {
+        throw httpError(
+          400,
+          `Позиция «${wrong.product_name}» не может быть возвращена в продажу`
+        );
+      }
+
+      await setBatchStatuses(
+        client,
+        items.map((row) => ({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'returned_to_sale',
+        })),
+        employeeName
+      );
+
+      await client.query('COMMIT');
+      res.json({ ok: true, status: 'returned_to_sale' });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+const TARGET_ZONE = 'Б-02';
 
 const ZONE_PRIORITY = {
   sales_floor: 0,
@@ -1432,20 +1713,6 @@ function buildMovementLines(source) {
   };
 }
 
-// Сотрудник МТЗ по имени в магазине — источник created_by_staff_id и email.
-async function resolveStaff(facilityId, employeeName) {
-  if (!employeeName) return null;
-  const { rows } = await pool.query(
-    `SELECT id, full_name, email
-     FROM staff
-     WHERE facility_id = $1 AND is_active
-       AND lower(full_name) = lower($2)
-     LIMIT 1`,
-    [facilityId, employeeName]
-  );
-  return rows[0] || null;
-}
-
 // Перевод партий в статус «Уточнение стока». Зовётся только «отправляющими»
 // действиями (magic link или письмо с заданием); скачивание и печать статус
 // не меняют.
@@ -1483,12 +1750,8 @@ async function createMovement(body, options = {}) {
     );
   }
 
-  const employeeName =
-    typeof body.employee_name === 'string'
-      ? body.employee_name.trim().slice(0, 120)
-      : '';
+  const employeeName = cabinetEmployeeName(body);
 
-  const staff = await resolveStaff(source.facilityId, employeeName);
   // Одноразовую ссылку получают только задания, отправленные логисту;
   // обычные PDF-задания токена не имеют и в блок буфера не попадают.
   const token = createLink ? generateToken() : null;
@@ -1529,9 +1792,9 @@ async function createMovement(body, options = {}) {
       `INSERT INTO return_movement
          (number, facility_id, employee_name, basis, target_zone,
           total_sku, total_qty, display_qty, warnings,
-          token, task_status, expires_at, created_by_staff_id)
+          token, task_status, expires_at)
        VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9::jsonb,
-               $10, 'pending', $11, $12)
+               $10, 'pending', $11)
        RETURNING id, number, created_at, token, expires_at, task_status`,
       [
         number,
@@ -1545,7 +1808,6 @@ async function createMovement(body, options = {}) {
         JSON.stringify(warnings),
         token,
         expiresAt,
-        staff ? staff.id : null,
       ]
     );
 
@@ -1612,8 +1874,6 @@ async function createMovement(body, options = {}) {
       facility_address: source.facility.facility_address,
       city: source.facility.city,
       employee_name: employeeName,
-      mtz_email: staff ? staff.email : '',
-      created_by_staff_id: staff ? staff.id : null,
       batch_ids: source.batchIds,
       basis: 'Возврат поставщику',
       target_zone: TARGET_ZONE,
@@ -2462,8 +2722,7 @@ const BUFFER_TASK_COLUMNS = `
   rm.completed_at, rm.audit_at, rm.ai_summary, rm.has_discrepancies,
   rm.requires_manual_check, rm.total_sku, rm.total_qty,
   rm.facility_id,
-  rm.assigned_staff_id, rm.assigned_at, rm.completed_manually,
-  assigned.full_name AS assigned_staff_name,
+  rm.assigned_staff_name, rm.assigned_at, rm.completed_manually,
   f.code AS facility_code, f.name AS facility_name, f.address AS facility_address
 `;
 
@@ -2473,60 +2732,10 @@ async function findMovementByToken(token) {
     `SELECT ${BUFFER_TASK_COLUMNS}
      FROM return_movement rm
      JOIN facility f ON f.id = rm.facility_id
-     LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
      WHERE rm.token = $1`,
     [token]
   );
   return rows[0] || null;
-}
-
-// Активированные сотрудники магазина для выбора исполнителя по magic link.
-async function loadFacilityStaff(facilityId) {
-  const { rows } = await pool.query(
-    `SELECT id, full_name, role
-     FROM staff
-     WHERE facility_id = $1 AND is_active
-     ORDER BY full_name`,
-    [facilityId]
-  );
-  return rows.map((row) => ({
-    id: row.id,
-    full_name: row.full_name,
-    role: row.role,
-  }));
-}
-
-async function findFacilityStaff(facilityId, staffId) {
-  const { rows } = await pool.query(
-    `SELECT id, full_name, role
-     FROM staff
-     WHERE id = $1 AND facility_id = $2 AND is_active`,
-    [staffId, facilityId]
-  );
-  return rows[0] || null;
-}
-
-// staff_id приходит из query, заголовка X-Staff-Id или тела запроса.
-function parseStaffId(req) {
-  const raw =
-    (req.body && req.body.staff_id) ??
-    req.query.staff_id ??
-    req.headers['x-staff-id'];
-  return parseId(raw);
-}
-
-// 403 для попытки открыть/отправить задание, закреплённое за другим
-// сотрудником. staff_list нужен фронтенду, чтобы предложить перевыбор.
-async function sendTaskTaken(res, movement) {
-  const staffList = await loadFacilityStaff(movement.facility_id);
-  const name = movement.assigned_staff_name || 'другой сотрудник';
-  res.status(403).json({
-    error: `Задание уже взято в работу сотрудником: ${name}`,
-    code: 'TASK_TAKEN',
-    assigned_staff_id: movement.assigned_staff_id || null,
-    assigned_staff_name: movement.assigned_staff_name || null,
-    staff_list: staffList,
-  });
 }
 
 // Разбивка позиций задания по поставщикам, сгруппированная по item_id.
@@ -2784,16 +2993,12 @@ async function loadMovementForCard(movementId) {
        rm.warnings, rm.token, rm.task_status, rm.expires_at,
        rm.completed_at, rm.audit_at, rm.confirmed_at, rm.ai_summary,
        rm.has_discrepancies, rm.requires_manual_check,
-       rm.created_by_staff_id, rm.facility_id,
-       rm.assigned_staff_id, rm.assigned_at, rm.completed_manually,
+       rm.facility_id,
+       rm.assigned_staff_name, rm.assigned_at, rm.completed_manually,
        f.code AS facility_code, f.name AS facility_name,
-       f.address AS facility_address,
-       s.full_name AS staff_name,
-       assigned.full_name AS assigned_staff_name
+       f.address AS facility_address
      FROM return_movement rm
      JOIN facility f ON f.id = rm.facility_id
-     LEFT JOIN staff s ON s.id = rm.created_by_staff_id
-     LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
      WHERE rm.id = $1`,
     [movementId]
   );
@@ -2876,7 +3081,6 @@ function movementCardView(movement) {
     store_code: movement.facility_code,
     store_address: movement.facility_address || '',
     employee_name: movement.employee_name || '',
-    staff_name: movement.staff_name || null,
     created_at: movement.created_at,
     status: movement.task_status,
     expires_at: movement.expires_at,
@@ -2888,7 +3092,6 @@ function movementCardView(movement) {
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
-    assigned_staff_id: movement.assigned_staff_id || null,
     assigned_staff_name: movement.assigned_staff_name || null,
     assigned_at: movement.assigned_at || null,
     completed_manually: Boolean(movement.completed_manually),
@@ -2914,7 +3117,6 @@ function bufferTaskView(movement) {
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
-    assigned_staff_id: movement.assigned_staff_id || null,
     assigned_staff_name: movement.assigned_staff_name || null,
   };
 }
@@ -2946,10 +3148,9 @@ async function loadMovementForDispatch(movementId) {
        rm.id, rm.number, rm.facility_id,
        f.code AS facility_code, f.name AS facility_name,
        f.address AS facility_address,
-       s.email AS mtz_email
+       '' AS mtz_email
      FROM return_movement rm
      JOIN facility f ON f.id = rm.facility_id
-     LEFT JOIN staff s ON s.id = rm.created_by_staff_id
      WHERE rm.id = $1`,
     [movementId]
   );
@@ -3059,61 +3260,17 @@ app.get('/api/public/buffer-tasks/:token', async (req, res, next) => {
 
     await assertBufferTaskUsable(movement);
 
-    const staffId = parseStaffId(req);
-    const isPending = movement.task_status === 'pending';
-
-    // Закрепление имеет смысл только для активного задания. Завершённые и
-    // просроченные ссылки отдаём только для просмотра, без выбора сотрудника.
-    if (isPending) {
-      if (!movement.assigned_staff_id) {
-        if (!staffId) {
-          const staffList = await loadFacilityStaff(movement.facility_id);
-          return res.json({
-            requires_staff_selection: true,
-            task_number: movement.number,
-            store_name: movement.facility_name || movement.facility_code,
-            store_code: movement.facility_code,
-            store_address: movement.facility_address || '',
-            expires_at: movement.expires_at,
-            staff_list: staffList,
-          });
-        }
-
-        const staff = await findFacilityStaff(movement.facility_id, staffId);
-        if (!staff) {
-          throw httpError(
-            400,
-            'Сотрудник не найден в этом магазине',
-            'INVALID_STAFF'
-          );
-        }
-
-        // Атомарное закрепление: если параллельный запрос успел раньше,
-        // перечитываем задание и работаем по фактическому исполнителю.
-        const assigned = await pool.query(
-          `UPDATE return_movement
-           SET assigned_staff_id = $2, assigned_at = now()
-           WHERE id = $1 AND assigned_staff_id IS NULL
-           RETURNING id`,
-          [movement.id, staffId]
-        );
-
-        if (!assigned.rows.length) {
-          const fresh = await findMovementByToken(token);
-          if (
-            fresh &&
-            Number(fresh.assigned_staff_id) !== Number(staffId)
-          ) {
-            return sendTaskTaken(res, fresh);
-          }
-        } else {
-          movement.assigned_staff_id = staffId;
-          movement.assigned_staff_name = staff.full_name;
-          movement.assigned_at = new Date();
-        }
-      } else if (Number(movement.assigned_staff_id) !== Number(staffId)) {
-        return sendTaskTaken(res, movement);
-      }
+    // Выбора сотрудника больше нет: активное задание сразу закрепляем за
+    // fixed-исполнителем, если оно ещё ни за кем не закреплено.
+    if (movement.task_status === 'pending' && !movement.assigned_staff_name) {
+      await pool.query(
+        `UPDATE return_movement
+         SET assigned_staff_name = $2, assigned_at = now()
+         WHERE id = $1 AND assigned_staff_name IS NULL`,
+        [movement.id, TASK_EXECUTOR]
+      );
+      movement.assigned_staff_name = TASK_EXECUTOR;
+      movement.assigned_at = new Date();
     }
 
     const rows = await loadBufferTaskItems(movement.id);
@@ -3145,18 +3302,14 @@ app.post('/api/public/buffer-tasks/:token/submit', async (req, res, next) => {
       throw httpError(400, 'Не переданы позиции задания');
     }
 
-    const staffId = parseStaffId(req);
-
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
       const { rows: lockedRows } = await client.query(
         `SELECT rm.id, rm.task_status, rm.completed_at, rm.expires_at,
-                rm.facility_id, rm.assigned_staff_id,
-                assigned.full_name AS assigned_staff_name
+                rm.facility_id, rm.assigned_staff_name
          FROM return_movement rm
-         LEFT JOIN staff assigned ON assigned.id = rm.assigned_staff_id
          WHERE rm.id = $1
          FOR UPDATE OF rm`,
         [movement.id]
@@ -3169,39 +3322,15 @@ app.post('/api/public/buffer-tasks/:token/submit', async (req, res, next) => {
         throw httpError(409, 'Задание уже обработано', 'ALREADY_COMPLETED');
       }
 
-      if (locked.task_status === 'pending') {
-        if (!locked.assigned_staff_id) {
-          const staffList = await loadFacilityStaff(locked.facility_id);
-          await client.query('ROLLBACK');
-          return res.status(403).json({
-            error:
-              'Сначала выберите сотрудника и возьмите задание в работу',
-            code: 'NOT_ASSIGNED',
-            staff_list: staffList,
-          });
-        }
-        if (Number(locked.assigned_staff_id) !== Number(staffId)) {
-          const staffList = await loadFacilityStaff(locked.facility_id);
-          await client.query('ROLLBACK');
-          return res.status(403).json({
-            error:
-              `Задание уже взято в работу сотрудником: ` +
-              `${locked.assigned_staff_name || 'другой сотрудник'}`,
-            code: 'TASK_TAKEN',
-            assigned_staff_id: locked.assigned_staff_id,
-            assigned_staff_name: locked.assigned_staff_name || null,
-            staff_list: staffList,
-          });
-        }
-      }
-
       await saveMovementActuals(client, movement.id, rawItems);
 
       await client.query(
         `UPDATE return_movement
-         SET task_status = 'completed', completed_at = now()
+         SET task_status = 'completed', completed_at = now(),
+             assigned_staff_name = COALESCE(assigned_staff_name, $2),
+             assigned_at = COALESCE(assigned_at, now())
          WHERE id = $1`,
-        [movement.id]
+        [movement.id, TASK_EXECUTOR]
       );
 
       await client.query('COMMIT');
@@ -3388,15 +3517,8 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
       const { stats } = await loadMovementBatchStats(client, id);
       const statusByBatch = computeMovementBatchStatuses(stats);
 
-      // Исполнитель: сотрудник кабинета, внёсший результаты вручную. Если он
-      // указан в запросе — берём его, иначе автора задания.
-      const employeeName =
-        typeof body.employee_name === 'string'
-          ? body.employee_name.trim().slice(0, 120)
-          : '';
-      const executorName = employeeName || movement.employee_name || '';
-      const updatedBy = executorName || 'Ручной подсчёт';
-      const executorStaff = await resolveStaff(movement.facility_id, executorName);
+      // Исполнитель задания фиксирован: Сидоров С.С.
+      const updatedBy = TASK_EXECUTOR;
 
       await applyMovementBatchStatuses(
         client,
@@ -3435,14 +3557,14 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
         `UPDATE return_movement
          SET task_status = 'completed', completed_at = now(),
              completed_manually = TRUE,
-             assigned_staff_id = COALESCE(assigned_staff_id, $2),
+             assigned_staff_name = COALESCE(assigned_staff_name, $2),
              assigned_at = COALESCE(assigned_at, now()),
              confirmed_at = CASE
                WHEN $3 THEN now()
                ELSE confirmed_at
              END
          WHERE id = $1`,
-        [id, executorStaff ? executorStaff.id : null, batchOverrides.size > 0]
+        [id, TASK_EXECUTOR, batchOverrides.size > 0]
       );
       number = movement.number;
 
@@ -3544,16 +3666,7 @@ app.post(
             ? body.comment.trim().slice(0, 2000)
             : '';
 
-        const employeeName =
-          typeof body.employee_name === 'string'
-            ? body.employee_name.trim().slice(0, 120)
-            : '';
-        const updatedBy =
-          employeeName || movement.employee_name || 'Сотрудник магазина';
-        const executorStaff = await resolveStaff(
-          movement.facility_id,
-          employeeName
-        );
+        const updatedBy = cabinetEmployeeName(body);
 
         await client.query(
           `INSERT INTO batch_count
@@ -3584,10 +3697,10 @@ app.post(
         await client.query(
           `UPDATE return_movement
            SET confirmed_at = now(),
-               assigned_staff_id = COALESCE(assigned_staff_id, $2),
+               assigned_staff_name = COALESCE(assigned_staff_name, $2),
                assigned_at = COALESCE(assigned_at, now())
            WHERE id = $1`,
-          [id, executorStaff ? executorStaff.id : null]
+          [id, TASK_EXECUTOR]
         );
 
         await client.query('COMMIT');
@@ -3652,28 +3765,6 @@ app.post('/api/cabinet/movements/:id/recheck', async (req, res, next) => {
     dispatchBufferMovement(id);
 
     res.json({ ok: true, movement_id: id, number: movement.number });
-  } catch (error) {
-    next(error);
-  }
-});
-
-// Сотрудники магазина — для выбора автора задания в кабинете.
-app.get('/api/cabinet/staff', async (req, res, next) => {
-  try {
-    const facility = parseId(req.query.facility);
-    if (!facility) {
-      throw httpError(400, 'Не указан магазин');
-    }
-
-    const { rows } = await pool.query(
-      `SELECT id, full_name, email, role
-       FROM staff
-       WHERE facility_id = $1 AND is_active
-       ORDER BY full_name`,
-      [facility]
-    );
-
-    res.json({ staff: rows });
   } catch (error) {
     next(error);
   }
@@ -4347,12 +4438,12 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
     return next(httpError(400, 'Не передано решение ни по одной позиции'));
   }
 
-  // Сотрудник поставщика, принявший решение. Портал поставщика передаёт его
-  // из поля входа; если имя не указано — подставим контактное лицо поставщика.
+  // Сотрудник поставщика, принявший решение. Выбор сотрудника убран:
+  // в портале фиксировано Петров П.П.
   const employeeName =
-    typeof req.body.employee_name === 'string'
+    typeof req.body.employee_name === 'string' && req.body.employee_name.trim()
       ? req.body.employee_name.trim().slice(0, 160)
-      : '';
+      : SUPPLIER_EMPLOYEE;
 
   const decisions = new Map();
 
@@ -4567,44 +4658,64 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
       );
     }
 
-    // Решение поставщика становится статусом позиции: согласовано либо
-    // отклонено. Позиции одной заявки могут получить разные статусы.
-    const statusBatchIds = [];
-    const statusFacilityIds = [];
-    const statusValues = [];
-
+    // Решение поставщика становится статусом позиции:
+    //   * согласовано не менее 70 % запрошенного — supplier_approved,
+    //     позиция сразу уходит в ближайшее СОВ, решение сотрудника не нужно;
+    //   * согласовано меньше 70 % — awaiting_confirmation с причиной
+    //     supplier_partial: сотрудник подтвердит включение или вернёт в продажу;
+    //   * отказ — supplier_rejected.
+    const statusEntries = [];
     for (const [itemId, decision] of decisions) {
       const row = itemById.get(String(itemId));
       if (!row || !row.batch_id || !row.facility_id) continue;
-      statusBatchIds.push(row.batch_id);
-      statusFacilityIds.push(row.facility_id);
-      statusValues.push(
-        decision.decision === 'approved' ? 'supplier_approved' : 'supplier_rejected'
-      );
+
+      if (decision.decision !== 'approved') {
+        statusEntries.push({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'supplier_rejected',
+          reason: null,
+        });
+        continue;
+      }
+
+      const requested = Number(row.qty) || 0;
+      const approved =
+        row.qty_approved !== null && row.qty_approved !== undefined
+          ? Number(row.qty_approved)
+          : requested;
+
+      if (meetsShareThreshold(requested, approved)) {
+        statusEntries.push({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'supplier_approved',
+          reason: null,
+        });
+      } else {
+        statusEntries.push({
+          batchId: row.batch_id,
+          facilityId: row.facility_id,
+          status: 'awaiting_confirmation',
+          reason: 'supplier_partial',
+        });
+      }
     }
 
-    if (statusBatchIds.length) {
-      await client.query(
-        `INSERT INTO batch_status (batch_id, facility_id, status, updated_by)
-         SELECT v.batch_id, v.facility_id, v.status, 'Поставщик'
-         FROM unnest($1::bigint[], $2::bigint[], $3::text[])
-              AS v(batch_id, facility_id, status)
-         ON CONFLICT (batch_id) DO UPDATE SET
-           facility_id = EXCLUDED.facility_id,
-           status = EXCLUDED.status,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = now()`,
-        [statusBatchIds, statusFacilityIds, statusValues]
-      );
+    if (statusEntries.length) {
+      await setBatchStatuses(client, statusEntries, 'Поставщик');
     }
 
-    const approvedCount = [...decisions.values()].filter(
-      (decision) => decision.decision === 'approved'
+    const approvedCount = statusEntries.filter(
+      (entry) => entry.status === 'supplier_approved'
     ).length;
-    const rejectedCount = decisions.size - approvedCount;
-    const status = approvedCount === decisions.size
+    const rejectedCount = statusEntries.filter(
+      (entry) => entry.status === 'supplier_rejected'
+    ).length;
+    const totalCount = statusEntries.length;
+    const status = totalCount > 0 && approvedCount === totalCount
       ? 'approved'
-      : rejectedCount === decisions.size
+      : totalCount > 0 && rejectedCount === totalCount
         ? 'rejected'
         : 'partially_approved';
 
@@ -4667,12 +4778,14 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Ежедневное формирование соглашений о возврате
+// Формирование соглашений о возврате (недельный прогон) и автосогласование
 // ---------------------------------------------------------------------------
-const AGREEMENTS_CRON = process.env.AGREEMENTS_CRON || '0 3 * * *';
+const AGREEMENTS_CRON = process.env.AGREEMENTS_CRON || '0 0 * * 1';
 const AGREEMENTS_CRON_ENABLED =
   (process.env.AGREEMENTS_CRON_ENABLED || 'true').toLowerCase() !== 'false';
 const AGREEMENTS_TIMEZONE = process.env.AGREEMENTS_TIMEZONE || 'Europe/Moscow';
+const AUTO_APPROVE_CRON = process.env.AUTO_APPROVE_CRON || '10 * * * *';
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function generateAgreementsSafely(reason) {
   try {
@@ -4684,6 +4797,114 @@ async function generateAgreementsSafely(reason) {
   } catch (error) {
     console.error(`[agreements] ${reason}: запуск не удался`, error);
   }
+}
+
+// Автосогласование заявок: если поставщик не принял решение за 3 календарных
+// дня (auto_approve_at), заявка считается согласованной в полном объёме, а
+// партии переходят в статус «Согласовано поставщиком»: согласовано 100 %,
+// что выше порога 70 %.
+async function autoApproveReturnRequests(db = pool, logger = console) {
+  const { rows: requests } = await db.query(
+    `SELECT id, facility_id
+     FROM supplier_return_request
+     WHERE status = 'pending'
+       AND auto_approve_at IS NOT NULL
+       AND auto_approve_at <= now()
+     ORDER BY id`
+  );
+
+  let approved = 0;
+
+  for (const request of requests) {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: locked } = await client.query(
+        `SELECT id FROM supplier_return_request
+         WHERE id = $1 AND status = 'pending'
+         FOR UPDATE`,
+        [request.id]
+      );
+      if (!locked.length) {
+        await client.query('ROLLBACK');
+        continue;
+      }
+
+      const { rows: items } = await client.query(
+        `SELECT batch_id
+         FROM supplier_return_request_item
+         WHERE request_id = $1 AND decision IS NULL`,
+        [request.id]
+      );
+
+      await client.query(
+        `UPDATE supplier_return_request_item
+         SET decision = 'approved',
+             qty_approved = qty,
+             qty_changed_at = now()
+         WHERE request_id = $1 AND decision IS NULL`,
+        [request.id]
+      );
+
+      const entries = items
+        .filter((item) => item.batch_id)
+        .map((item) => ({
+          batchId: Number(item.batch_id),
+          facilityId: Number(request.facility_id),
+          status: 'supplier_approved',
+        }));
+      if (entries.length) {
+        await setBatchStatuses(client, entries, 'Автосогласование');
+      }
+
+      await client.query(
+        `UPDATE supplier_return_request
+         SET status = 'approved', decided_at = now(),
+             decided_by_name = 'Автосогласование'
+         WHERE id = $1`,
+        [request.id]
+      );
+
+      await client.query('COMMIT');
+      approved += 1;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      logger.error(
+        `[agreements] автосогласование заявки ${request.id} не удалось`,
+        error
+      );
+    } finally {
+      client.release();
+    }
+  }
+
+  return approved;
+}
+
+async function autoApproveSafely(reason) {
+  try {
+    const approved = await autoApproveReturnRequests(pool, console);
+    if (approved > 0) {
+      console.log(`[agreements] ${reason}: автосогласовано заявок ${approved}`);
+    }
+  } catch (error) {
+    console.error(`[agreements] ${reason}: автосогласование не удалось`, error);
+  }
+}
+
+// Ежечасная проверка срока автосогласования.
+if (cron.validate(AUTO_APPROVE_CRON)) {
+  cron.schedule(
+    AUTO_APPROVE_CRON,
+    () => {
+      autoApproveSafely('по расписанию');
+    },
+    { timezone: AGREEMENTS_TIMEZONE }
+  );
+  setTimeout(() => {
+    autoApproveSafely('при старте');
+  }, 20_000);
 }
 
 if (AGREEMENTS_CRON_ENABLED && cron.validate(AGREEMENTS_CRON)) {
@@ -4699,9 +4920,19 @@ if (AGREEMENTS_CRON_ENABLED && cron.validate(AGREEMENTS_CRON)) {
   );
 
   // Догоняющий запуск после старта: если приложение было выключено в момент
-  // планового запуска, соглашения всё равно будут сформированы.
-  setTimeout(() => {
-    generateAgreementsSafely('догоняющий запуск');
+  // планового запуска, соглашения всё равно будут сформированы. Повторяем не
+  // чаще, чем раз в неделю, иначе СОВ формировался бы при каждом старте.
+  setTimeout(async () => {
+    try {
+      const last = await lastSuccessfulRunAt(pool);
+      if (last && Date.now() - new Date(last).getTime() < SEVEN_DAYS_MS) {
+        console.log('[agreements] догоняющий запуск не нужен: недавний прогон');
+        return;
+      }
+      await generateAgreementsSafely('догоняющий запуск');
+    } catch (error) {
+      console.error('[agreements] проверка догоняющего запуска не удалась', error);
+    }
   }, 15_000);
 } else if (AGREEMENTS_CRON_ENABLED) {
   console.error(
