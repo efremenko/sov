@@ -56,14 +56,16 @@
       </section>
 
       <p class="buffer-hint" id="buffer-hint">
-        Проверьте фактическое количество товара в буферной зоне и внесите
-        результат по каждому поставщику.
+        Укажите фактическое количество в буфере возврата (Б-02) и, при наличии,
+        количество в зону уценки (У-01) с причиной. Подтвердите каждую позицию,
+        затем результаты задания.
       </p>
 
       <div id="items" class="buffer-items"></div>
 
       <div id="submit-bar" class="submit-bar" hidden>
-        <button type="button" id="submit" class="btn btn-block">Подтвердить подсчёт</button>
+        <p class="submit-hint" id="submit-hint"></p>
+        <button type="button" id="submit" class="btn btn-block">Подтвердить результаты</button>
       </div>
 
       <p class="buffer-footnote" id="read-only-note" hidden>
@@ -77,15 +79,19 @@
     <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <div class="modal-head">
         <div>
-          <h3 id="confirm-title">Подтвердить подсчёт?</h3>
+          <h3 id="confirm-title">Подтвердить результаты?</h3>
           <p>Данные будут отправлены на проверку и изменению не подлежат.</p>
         </div>
         <button type="button" id="confirm-close" class="modal-close" aria-label="Закрыть">×</button>
       </div>
       <div id="confirm-list" class="confirm-list"></div>
+      <label class="confirm-comment-field">
+        <span>Комментарий к результатам (необязательно)</span>
+        <textarea id="confirm-comment" rows="2" maxlength="2000"></textarea>
+      </label>
       <div class="modal-actions">
         <button type="button" id="confirm-cancel" class="btn btn-ghost">Вернуться</button>
-        <button type="button" id="confirm-submit" class="btn">Отправить</button>
+        <button type="button" id="confirm-submit" class="btn">Подтвердить результаты</button>
       </div>
     </div>
   </div>

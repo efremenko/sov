@@ -114,10 +114,110 @@ async function fetchTask() {
   return null;
 }
 
-function makeStepper(target, onChange) {
-  // Если факт ещё не вводили, стартовое значение — план.
-  if (!Number.isInteger(target.actual_qty) || target.actual_qty < 0) {
-    target.actual_qty = Number(target.planned_qty) || 0;
+function itemSuppliers(item) {
+  return Array.isArray(item.suppliers) ? item.suppliers : [];
+}
+
+// Факт в буфер возврата (Б-02): новый формат, с откатом на старый actual_qty.
+function lineBufferQty(line) {
+  if (line.fact_buffer_qty !== null && line.fact_buffer_qty !== undefined) {
+    return Number(line.fact_buffer_qty) || 0;
+  }
+  if (line.actual_qty !== null && line.actual_qty !== undefined) {
+    return Number(line.actual_qty) || 0;
+  }
+  return 0;
+}
+
+// Факт в зону уценки (У-01).
+function lineMarkdownQty(line) {
+  if (line.fact_markdown_qty !== null && line.fact_markdown_qty !== undefined) {
+    return Number(line.fact_markdown_qty) || 0;
+  }
+  return 0;
+}
+
+function lineReason(line) {
+  return line.markdown_reason || '';
+}
+
+function initEditableLine(line) {
+  if (
+    line.fact_buffer_qty === null ||
+    line.fact_buffer_qty === undefined ||
+    !Number.isInteger(Number(line.fact_buffer_qty)) ||
+    Number(line.fact_buffer_qty) < 0
+  ) {
+    line.fact_buffer_qty = Number(line.planned_qty) || 0;
+  } else {
+    line.fact_buffer_qty = Number(line.fact_buffer_qty);
+  }
+  const markdown = Number(line.fact_markdown_qty);
+  line.fact_markdown_qty =
+    Number.isInteger(markdown) && markdown >= 0 ? markdown : 0;
+  if (typeof line.markdown_reason !== 'string') line.markdown_reason = '';
+  if (typeof line.comment !== 'string') line.comment = '';
+}
+
+// Одна позиция считается подтверждённой, когда факты заполнены, уценка
+// обоснована, а превышение плана прокомментировано.
+function lineError(line, label) {
+  const buffer = Number(line.fact_buffer_qty);
+  const markdown = Number(line.fact_markdown_qty);
+  if (!Number.isInteger(buffer) || buffer < 0) {
+    return `Заполните факт Б-02: ${label}`;
+  }
+  if (!Number.isInteger(markdown) || markdown < 0) {
+    return `Заполните факт У-01: ${label}`;
+  }
+  if (
+    buffer + markdown > Number(line.planned_qty || 0) &&
+    !String(line.comment || '').trim()
+  ) {
+    return `Факт больше плана — заполните комментарий склада: ${label}`;
+  }
+  if (markdown > 0 && !String(line.markdown_reason || '').trim()) {
+    return `Укажите причину уценки: ${label}`;
+  }
+  return null;
+}
+
+function itemError(item) {
+  const suppliers = itemSuppliers(item);
+  if (suppliers.length) {
+    for (const supplier of suppliers) {
+      const error = lineError(supplier, `${item.name} — ${supplier.name}`);
+      if (error) return error;
+    }
+    return null;
+  }
+  return lineError(item, item.name);
+}
+
+// Факты позиции: сумма по строкам поставщиков либо одна строка целиком.
+function itemFacts(item) {
+  const suppliers = itemSuppliers(item);
+  const lines = suppliers.length ? suppliers : [item];
+  let buffer = 0;
+  let markdown = 0;
+  lines.forEach((line) => {
+    buffer += Number(line.fact_buffer_qty) || 0;
+    markdown += Number(line.fact_markdown_qty) || 0;
+  });
+  return { buffer, markdown };
+}
+
+// Шаг количества (Б-02 или У-01). Поле линии обновляется сразу при вводе.
+function makeStepper(target, field, onChange, ariaLabel) {
+  if (
+    target[field] === null ||
+    target[field] === undefined ||
+    !Number.isInteger(Number(target[field])) ||
+    Number(target[field]) < 0
+  ) {
+    target[field] = 0;
+  } else {
+    target[field] = Number(target[field]);
   }
 
   const wrap = createEl('div', 'stepper');
@@ -135,8 +235,8 @@ function makeStepper(target, onChange) {
   input.min = '0';
   input.step = '1';
   input.inputMode = 'numeric';
-  input.value = String(target.actual_qty);
-  input.setAttribute('aria-label', 'Факт в буфере, шт.');
+  input.value = String(target[field]);
+  input.setAttribute('aria-label', ariaLabel || 'Количество, шт.');
 
   const plus = createEl('button', null, '+');
   plus.type = 'button';
@@ -145,56 +245,56 @@ function makeStepper(target, onChange) {
   minus.addEventListener('click', () => {
     const next = Math.max(0, (Number(input.value) || 0) - 1);
     input.value = String(next);
-    target.actual_qty = next;
+    target[field] = next;
     notify();
   });
 
   plus.addEventListener('click', () => {
     const next = (Number(input.value) || 0) + 1;
     input.value = String(next);
-    target.actual_qty = next;
+    target[field] = next;
     notify();
   });
 
   input.addEventListener('input', () => {
     wrap.classList.remove('is-error');
     const value = Number(input.value);
-    target.actual_qty = Number.isInteger(value) && value >= 0 ? value : null;
+    target[field] = Number.isInteger(value) && value >= 0 ? value : null;
     notify();
   });
 
   input.addEventListener('blur', () => {
-    if (target.actual_qty === null || !Number.isInteger(target.actual_qty)) {
-      target.actual_qty = 0;
+    if (target[field] === null || !Number.isInteger(target[field])) {
+      target[field] = 0;
       notify();
     }
-    input.value = String(target.actual_qty);
+    input.value = String(target[field]);
   });
 
   wrap.append(minus, input, plus);
   return { wrap, input };
 }
 
-function makeComment(target) {
-  const area = createEl('textarea', 'item-comment');
+function makeTextarea(target, field, placeholder, className) {
+  const area = createEl('textarea', className || 'item-comment');
   area.rows = 2;
   area.maxLength = 2000;
-  area.placeholder = 'Комментарий склада (необязательно)';
-  area.value = target.comment || '';
+  area.placeholder = placeholder;
+  area.value = target[field] || '';
   area.addEventListener('input', () => {
-    target.comment = area.value;
+    target[field] = area.value;
   });
   return area;
 }
 
-function syncOverState(container, actual, planned, area) {
+function syncOverState(container, buffer, markdown, planned, area) {
   const over =
-    Number.isInteger(actual) && Number(actual) > (Number(planned) || 0);
+    (Number(buffer) || 0) + (Number(markdown) || 0) > (Number(planned) || 0);
   if (container) container.classList.toggle('is-over', over);
   if (area) {
     area.classList.toggle('is-required', over);
     area.placeholder = over
-      ? 'Комментарий обязателен: факт больше плана'
+      ? 'Комментарий склада (обязательно: факт больше плана)'
       : 'Комментарий склада (необязательно)';
   }
   return over;
@@ -207,19 +307,17 @@ function metaRow(label, value) {
   return row;
 }
 
-function itemSuppliers(item) {
-  return Array.isArray(item.suppliers) ? item.suppliers : [];
+function makePhotoButton() {
+  const button = createEl('button', 'btn-photo', 'Загрузить фото');
+  button.type = 'button';
+  button.disabled = true;
+  button.title = 'Функция в разработке';
+  button.setAttribute('aria-disabled', 'true');
+  return button;
 }
 
-function suppliersTotal(item) {
-  return itemSuppliers(item).reduce(
-    (sum, supplier) => sum + (Number(supplier.actual_qty) || 0),
-    0
-  );
-}
-
-// Одна строка «поставщик + поставка + факт» внутри карточки товара.
-function renderSupplier(supplier, item, refreshTotal) {
+// Одна строка «поставщик + поставка + факты» внутри карточки товара.
+function renderSupplier(supplier, item, onChange) {
   const block = createEl('div', 'supplier-row');
 
   const head = createEl('div', 'supplier-head');
@@ -237,15 +335,11 @@ function renderSupplier(supplier, item, refreshTotal) {
 
   if (state.readOnly) {
     block.append(
-      metaRow(
-        'Фактически перемещено',
-        supplier.actual_qty === null || supplier.actual_qty === undefined
-          ? '—'
-          : `${supplier.actual_qty} шт.`
-      )
+      metaRow('Факт в буфер (Б-02)', `${lineBufferQty(supplier)} шт.`),
+      metaRow('Факт в уценку (У-01)', `${lineMarkdownQty(supplier)} шт.`)
     );
-    if (supplier.verified_qty !== null && supplier.verified_qty !== undefined) {
-      block.append(metaRow('Проверено ИИ', `${supplier.verified_qty} шт.`));
+    if (lineReason(supplier)) {
+      block.append(metaRow('Причина уценки', lineReason(supplier)));
     }
     if (supplier.comment) {
       block.append(metaRow('Комментарий склада', supplier.comment));
@@ -253,28 +347,65 @@ function renderSupplier(supplier, item, refreshTotal) {
     return block;
   }
 
-  const qtyRow = createEl('div', 'qty-row');
-  qtyRow.append(createEl('span', 'qty-label', 'Факт, шт.'));
-  const { wrap, input } = makeStepper(supplier, refreshTotal);
-  const area = makeComment(supplier);
-  input.addEventListener('input', () => {
-    syncOverState(block, supplier.actual_qty, supplier.planned_qty, area);
-  });
-  syncOverState(block, supplier.actual_qty, supplier.planned_qty, area);
-  qtyRow.append(wrap);
-  block.append(qtyRow);
-  block.append(area);
+  initEditableLine(supplier);
 
+  const bufferRow = createEl('div', 'qty-row');
+  bufferRow.append(createEl('span', 'qty-label', 'Факт в буфер (Б-02), шт.'));
+  const buffer = makeStepper(
+    supplier,
+    'fact_buffer_qty',
+    onChange,
+    'Факт в буфер возврата, шт.'
+  );
+  bufferRow.append(buffer.wrap);
+  block.append(bufferRow);
+
+  const markdownRow = createEl('div', 'qty-row');
+  markdownRow.append(createEl('span', 'qty-label', 'Факт в уценку (У-01), шт.'));
+  const markdown = makeStepper(
+    supplier,
+    'fact_markdown_qty',
+    onChange,
+    'Факт в зону уценки, шт.'
+  );
+  markdownRow.append(markdown.wrap);
+  block.append(markdownRow);
+
+  const reason = makeTextarea(
+    supplier,
+    'markdown_reason',
+    'Причина отправки в уценку (обязательно при У-01)'
+  );
+  block.append(reason);
+
+  const comment = makeTextarea(
+    supplier,
+    'comment',
+    'Комментарий склада (необязательно)'
+  );
+  block.append(comment);
+
+  const sync = () => {
+    syncOverState(block, supplier.fact_buffer_qty, supplier.fact_markdown_qty, supplier.planned_qty, comment);
+    const reasonNeeded = (Number(supplier.fact_markdown_qty) || 0) > 0;
+    reason.classList.toggle('is-required', reasonNeeded);
+  };
+  buffer.input.addEventListener('input', sync);
+  markdown.input.addEventListener('input', sync);
+  sync();
+
+  block.append(makePhotoButton());
   return block;
 }
 
 function renderItem(item) {
+  initEditableLine(item);
   const card = createEl('article', 'item-card');
   if (item.discrepancy_reason && item.discrepancy_reason !== 'none') {
     card.classList.add('is-discrepancy');
   }
+  if (item.confirmed) card.classList.add('is-confirmed');
 
-  // Наименование, SKU и штрихкод. Место хранения теперь в заголовке группы.
   const head = createEl('div', 'item-head');
   const left = document.createElement('div');
   left.append(createEl('div', 'item-name', item.name));
@@ -291,54 +422,99 @@ function renderItem(item) {
 
   const suppliers = itemSuppliers(item);
   const total = createEl('div', 'item-fact-total');
-
   const refreshTotal = () => {
-    const sum = suppliersTotal(item);
-    item.actual_qty = sum;
-    total.textContent = `Итого факт: ${sum} шт.`;
+    const facts = itemFacts(item);
+    total.textContent =
+      `Итого: Б-02 ${facts.buffer} шт. · У-01 ${facts.markdown} шт.`;
   };
 
-  if (suppliers.length) {
-    const list = createEl('div', 'supplier-list');
-    suppliers.forEach((supplier) =>
-      list.append(renderSupplier(supplier, item, refreshTotal))
-    );
-    card.append(list);
-    if (!state.readOnly) {
-      refreshTotal();
-      card.append(total);
+  if (state.readOnly) {
+    if (suppliers.length) {
+      const list = createEl('div', 'supplier-list');
+      suppliers.forEach((supplier) => list.append(renderSupplier(supplier, item)));
+      card.append(list);
+    } else {
+      card.append(
+        metaRow('Факт в буфер (Б-02)', `${lineBufferQty(item)} шт.`),
+        metaRow('Факт в уценку (У-01)', `${lineMarkdownQty(item)} шт.`)
+      );
+      if (lineReason(item)) card.append(metaRow('Причина уценки', lineReason(item)));
+      if (item.comment) card.append(metaRow('Комментарий склада', item.comment));
     }
-  } else if (state.readOnly) {
-    card.append(
-      metaRow(
-        'Фактически перемещено',
-        item.actual_qty === null ? '—' : `${item.actual_qty} шт.`
-      )
-    );
-    if (item.verified_qty !== null && item.verified_qty !== undefined) {
-      card.append(metaRow('Проверено ИИ', `${item.verified_qty} шт.`));
+  } else if (item.confirmed) {
+    // Позиция подтверждена: показываем факты, разблокировать можно кнопкой.
+    const summary = createEl('div', 'item-summary');
+    suppliers.length
+      ? suppliers.forEach((supplier) => {
+          const facts = itemFacts({ suppliers: [supplier], name: item.name });
+          summary.append(
+            metaRow(supplier.name, `Б-02 ${facts.buffer} шт. · У-01 ${facts.markdown} шт.`)
+          );
+        })
+      : summary.append(
+          metaRow(
+            'Факт',
+            `Б-02 ${itemFacts(item).buffer} шт. · У-01 ${itemFacts(item).markdown} шт.`
+          )
+        );
+    card.append(summary);
+    if (item.markdown_reason) {
+      card.append(metaRow('Причина уценки', item.markdown_reason));
     }
-    if (item.comment) {
-      card.append(metaRow('Комментарий склада', item.comment));
-    }
+    card.append(createEl('span', 'confirm-badge', 'Позиция подтверждена'));
   } else {
-    const qtyRow = createEl('div', 'qty-row');
-    qtyRow.append(
-      createEl('span', 'qty-label', 'Фактически перемещено в буфер, шт.')
-    );
-    const { wrap, input } = makeStepper(item, () => {
-      total.textContent = `Итого факт: ${item.actual_qty} шт.`;
-    });
-    const area = makeComment(item);
-    input.addEventListener('input', () => {
-      syncOverState(card, item.actual_qty, item.planned_qty, area);
-    });
-    syncOverState(card, item.actual_qty, item.planned_qty, area);
-    qtyRow.append(wrap);
-    card.append(qtyRow);
-    card.append(area);
-    total.textContent = `Итого факт: ${item.actual_qty} шт.`;
-    card.append(total);
+    if (suppliers.length) {
+      const list = createEl('div', 'supplier-list');
+      suppliers.forEach((supplier) =>
+        list.append(renderSupplier(supplier, item, refreshTotal))
+      );
+      card.append(list);
+      refreshTotal();
+    } else {
+      const bufferRow = createEl('div', 'qty-row');
+      bufferRow.append(createEl('span', 'qty-label', 'Факт в буфер (Б-02), шт.'));
+      const buffer = makeStepper(
+        item,
+        'fact_buffer_qty',
+        refreshTotal,
+        'Факт в буфер возврата, шт.'
+      );
+      bufferRow.append(buffer.wrap);
+
+      const markdownRow = createEl('div', 'qty-row');
+      markdownRow.append(createEl('span', 'qty-label', 'Факт в уценку (У-01), шт.'));
+      const markdown = makeStepper(
+        item,
+        'fact_markdown_qty',
+        refreshTotal,
+        'Факт в зону уценки, шт.'
+      );
+      markdownRow.append(markdown.wrap);
+
+      const reason = makeTextarea(
+        item,
+        'markdown_reason',
+        'Причина отправки в уценку (обязательно при У-01)'
+      );
+      const comment = makeTextarea(
+        item,
+        'comment',
+        'Комментарий склада (необязательно)'
+      );
+      const sync = () => {
+        syncOverState(card, item.fact_buffer_qty, item.fact_markdown_qty, item.planned_qty, comment);
+        reason.classList.toggle(
+          'is-required',
+          (Number(item.fact_markdown_qty) || 0) > 0
+        );
+      };
+      buffer.input.addEventListener('input', sync);
+      markdown.input.addEventListener('input', sync);
+      sync();
+
+      card.append(bufferRow, markdownRow, reason, comment, makePhotoButton());
+      refreshTotal();
+    }
   }
 
   if (item.discrepancy_reason && item.discrepancy_reason !== 'none') {
@@ -348,6 +524,37 @@ function renderItem(item) {
   }
   if (item.ai_note) {
     card.append(createEl('div', 'ai-note', item.ai_note));
+  }
+
+  if (!state.readOnly) {
+    const actions = createEl('div', 'item-actions');
+    if (item.confirmed) {
+      const edit = createEl('button', 'btn btn-small', 'Изменить');
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        item.confirmed = false;
+        renderTask();
+      });
+      actions.append(edit);
+    } else {
+      const confirm = createEl('button', 'btn btn-small', 'Подтвердить позицию');
+      confirm.type = 'button';
+      confirm.addEventListener('click', () => {
+        const error = itemError(item);
+        if (error) {
+          showError(error);
+          return;
+        }
+        item.confirmed = true;
+        renderTask();
+      });
+      actions.append(confirm, makePhotoButton());
+    }
+    card.append(actions);
+  }
+
+  if (!state.readOnly && suppliers.length) {
+    card.append(total);
   }
 
   return card;
@@ -397,6 +604,21 @@ function groupByLocation(items) {
     groups.get(key).items.push(item);
   });
   return [...groups.values()];
+}
+
+function updateSubmitBar() {
+  if (state.readOnly) return;
+  const total = state.items.length;
+  const confirmed = state.items.filter((item) => item.confirmed).length;
+  const submit = $('submit');
+  submit.disabled = confirmed < total || total === 0;
+  const hint = $('submit-hint');
+  if (hint) {
+    hint.textContent =
+      confirmed < total
+        ? `Подтвердите позиции: ${confirmed} из ${total}`
+        : 'Все позиции подтверждены — можно подтвердить результаты.';
+  }
 }
 
 function renderTask() {
@@ -451,6 +673,8 @@ function renderTask() {
     $('read-only-note').hidden = false;
   } else {
     $('submit-bar').hidden = false;
+    $('read-only-note').hidden = true;
+    updateSubmitBar();
   }
 }
 
@@ -460,49 +684,18 @@ function openConfirm() {
     return;
   }
 
-  const invalid = state.items.some((item) => {
-    const suppliers = itemSuppliers(item);
-    if (suppliers.length) {
-      return suppliers.some(
-        (supplier) =>
-          supplier.actual_qty === null ||
-          !Number.isInteger(supplier.actual_qty)
-      );
+  for (const item of state.items) {
+    const error = itemError(item);
+    if (error) {
+      showError(error);
+      return;
     }
-    return item.actual_qty === null || !Number.isInteger(item.actual_qty);
-  });
-  if (invalid) {
-    showError('Заполните фактическое количество по каждому поставщику');
-    return;
-  }
-
-  const overWithoutComment = state.items.some((item) => {
-    const suppliers = itemSuppliers(item);
-    if (suppliers.length) {
-      return suppliers.some(
-        (supplier) =>
-          Number.isInteger(supplier.actual_qty) &&
-          Number(supplier.actual_qty) > Number(supplier.planned_qty || 0) &&
-          !String(supplier.comment || '').trim()
-      );
-    }
-    return (
-      Number.isInteger(item.actual_qty) &&
-      Number(item.actual_qty) > Number(item.planned_qty || 0) &&
-      !String(item.comment || '').trim()
-    );
-  });
-  if (overWithoutComment) {
-    showError(
-      'Факт превышает план — заполните комментарий склада по этим позициям'
-    );
-    return;
   }
 
   const list = $('confirm-list');
   list.replaceChildren();
 
-  const addRow = (name, location, planned, actual) => {
+  const addRow = (name, location, buffer, markdown) => {
     const row = createEl('div', 'confirm-row');
     const info = createEl('div', 'confirm-info');
     info.append(createEl('span', 'confirm-name', name));
@@ -510,12 +703,11 @@ function openConfirm() {
     row.append(info);
 
     const value = createEl('span', 'confirm-qty');
-    if (Number(actual) !== Number(planned)) {
-      value.className = 'confirm-qty diff';
-      value.textContent = `${planned} → ${actual} шт.`;
-    } else {
-      value.textContent = `${actual} шт.`;
+    if (Number(markdown) > 0) {
+      value.classList.add('diff');
     }
+    value.textContent =
+      `Б-02 ${buffer} шт.` + (Number(markdown) > 0 ? ` · У-01 ${markdown} шт.` : '');
     row.append(value);
     list.append(row);
   };
@@ -530,14 +722,22 @@ function openConfirm() {
         addRow(
           `${item.name} — ${supplier.name}`,
           place,
-          supplier.planned_qty,
-          supplier.actual_qty
+          Number(supplier.fact_buffer_qty) || 0,
+          Number(supplier.fact_markdown_qty) || 0
         );
       });
     } else {
-      addRow(item.name, place, item.planned_qty, item.actual_qty);
+      addRow(
+        item.name,
+        place,
+        Number(item.fact_buffer_qty) || 0,
+        Number(item.fact_markdown_qty) || 0
+      );
     }
   });
+
+  const comment = $('confirm-comment');
+  if (comment) comment.value = '';
 
   $('confirm-modal').hidden = false;
 }
@@ -590,6 +790,9 @@ async function submit() {
   button.disabled = true;
   setLoading(true);
 
+  const commentField = $('confirm-comment');
+  const resultComment = commentField ? commentField.value.trim() : '';
+
   try {
     const response = await fetch(
       `/api/public/buffer-tasks/${encodeURIComponent(token)}/submit`,
@@ -597,17 +800,24 @@ async function submit() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          comment: resultComment,
           items: state.items.map((item) => {
             const suppliers = itemSuppliers(item);
             return {
               item_id: item.item_id,
-              actual_qty: suppliers.length
-                ? suppliersTotal(item)
-                : item.actual_qty,
+              fact_buffer_qty: suppliers.length
+                ? itemFacts(item).buffer
+                : Number(item.fact_buffer_qty) || 0,
+              fact_markdown_qty: suppliers.length
+                ? itemFacts(item).markdown
+                : Number(item.fact_markdown_qty) || 0,
+              markdown_reason: item.markdown_reason || '',
               comment: item.comment || '',
               suppliers: suppliers.map((supplier) => ({
                 supplier_item_id: supplier.supplier_item_id,
-                actual_qty: supplier.actual_qty,
+                fact_buffer_qty: Number(supplier.fact_buffer_qty) || 0,
+                fact_markdown_qty: Number(supplier.fact_markdown_qty) || 0,
+                markdown_reason: supplier.markdown_reason || '',
                 comment: supplier.comment || '',
               })),
             };
@@ -648,8 +858,7 @@ async function submit() {
     closeConfirm();
     setLoading(false);
     state.readOnly = true;
-    $('submit').disabled = true;
-    showToast('Данные отправлены на проверку');
+    showToast('Результаты подтверждены');
     await reloadTask();
     startPolling();
   } catch (error) {

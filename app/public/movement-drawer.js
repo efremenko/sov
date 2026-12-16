@@ -301,11 +301,23 @@
     };
   }
 
+  function lineBuffer(line) {
+    const value = line ? line.fact_buffer_qty : null;
+    if (value !== null && value !== undefined) return Number(value) || 0;
+    const legacy = line ? line.actual_qty : null;
+    return legacy === null || legacy === undefined ? 0 : Number(legacy) || 0;
+  }
+
+  function lineMarkdown(line) {
+    const value = line ? line.fact_markdown_qty : null;
+    return value === null || value === undefined ? 0 : Number(value) || 0;
+  }
+
   function supplierActualQty(item) {
     const suppliers = itemSuppliers(item);
-    if (!suppliers.length) return Number(item.actual_qty) || 0;
-    return suppliers.reduce(
-      (sum, supplier) => sum + (Number(supplier.actual_qty) || 0),
+    const lines = suppliers.length ? suppliers : [item];
+    return lines.reduce(
+      (sum, line) => sum + lineBuffer(line) + lineMarkdown(line),
       0
     );
   }
@@ -342,15 +354,22 @@
     return area;
   }
 
-  function syncOverState(row, actual, planned, area) {
-    const over =
-      Number.isInteger(actual) && Number(actual) > (Number(planned) || 0);
+  function syncOverState(row, buffer, markdown, planned, commentArea, reasonArea) {
+    const total = (Number(buffer) || 0) + (Number(markdown) || 0);
+    const over = total > (Number(planned) || 0);
     if (row) row.classList.toggle('is-over', over);
-    if (area) {
-      area.classList.toggle('is-required', over);
-      area.placeholder = over
+    if (commentArea) {
+      commentArea.classList.toggle('is-required', over);
+      commentArea.placeholder = over
         ? 'Комментарий обязателен: факт больше плана'
         : 'Комментарий склада';
+    }
+    if (reasonArea) {
+      reasonArea.classList.toggle('is-required', (Number(markdown) || 0) > 0);
+      reasonArea.placeholder =
+        (Number(markdown) || 0) > 0
+          ? 'Причина уценки (обязательно)'
+          : 'Причина уценки (при У-01)';
     }
     return over;
   }
@@ -438,9 +457,40 @@
     return Number(row.item.planned_qty) || 0;
   }
 
+  function lineField(line, key) {
+    if (!line) return null;
+    const value = line[key];
+    return value === null || value === undefined ? null : Number(value);
+  }
+
+  // Факт в буфер возврата (Б-02). Откат на старое единственное количество.
+  function rowBufferQty(row) {
+    const line = row.supplier || row.item;
+    const buffer = lineField(line, 'fact_buffer_qty');
+    if (buffer !== null) return buffer;
+    return lineField(line, 'actual_qty');
+  }
+
+  // Факт в зону уценки (У-01).
+  function rowMarkdownQty(row) {
+    const line = row.supplier || row.item;
+    return lineField(line, 'fact_markdown_qty') || 0;
+  }
+
+  function rowReason(row) {
+    const line = row.supplier || row.item;
+    return line.markdown_reason || '';
+  }
+
+  // Итог найденного по строке — сумма буфера и уценки.
   function rowActualQty(row) {
-    const raw = row.supplier ? row.supplier.actual_qty : row.item.actual_qty;
-    return raw === null || raw === undefined ? null : Number(raw);
+    const buffer = rowBufferQty(row);
+    if (buffer === null) return null;
+    return buffer + rowMarkdownQty(row);
+  }
+
+  function rowTotalPlan(row, buffer, markdown) {
+    return (Number(buffer) || 0) + (Number(markdown) || 0);
   }
 
   // Строка подсвечивается, если в этом месте хранения факт не сошёлся
@@ -450,9 +500,15 @@
     if (!supplier) return itemNeedsAttention(item);
     if (String(supplier.comment || '').trim()) return true;
     if (itemHasAiConcern(item)) return true;
-    const actual = supplier.actual_qty;
-    if (actual === null || actual === undefined) return false;
-    return Number(actual) !== (Number(supplier.planned_qty) || 0);
+    const hasFact =
+      supplier.fact_buffer_qty !== null &&
+      supplier.fact_buffer_qty !== undefined;
+    const total = hasFact
+      ? Number(supplier.fact_buffer_qty) +
+        (Number(supplier.fact_markdown_qty) || 0)
+      : supplier.actual_qty;
+    if (total === null || total === undefined) return false;
+    return Number(total) !== (Number(supplier.planned_qty) || 0);
   }
 
   function batchActions(meta, batchId) {
@@ -713,11 +769,11 @@
     );
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    ['Место хранения', 'План, шт.', 'Факт, шт.', 'Комментарий склада'].forEach(
+    ['Место хранения', 'План, шт.', 'Факт Б-02, шт.', 'Факт У-01, шт.', 'Причина уценки', 'Комментарий склада'].forEach(
       (label, index) => {
         const th = document.createElement('th');
         th.textContent = label;
-        if (index === 1 || index === 2) th.className = 'num';
+        if (index === 1 || index === 2 || index === 3) th.className = 'num';
         headRow.append(th);
       }
     );
@@ -743,56 +799,94 @@
         detailCell(formatNumber(rowPlannedQty(row)), 'num')
       );
 
+      const line = supplier || item;
       if (editable) {
-        if (
-          !supplier &&
-          (item.actual_qty === null || item.actual_qty === undefined)
-        ) {
-          item.actual_qty = Number(item.planned_qty) || 0;
+        if (lineField(line, 'fact_buffer_qty') === null) {
+          line.fact_buffer_qty = Number(line.planned_qty) || 0;
         }
-        if (
-          supplier &&
-          (supplier.actual_qty === null || supplier.actual_qty === undefined)
-        ) {
-          supplier.actual_qty = Number(supplier.planned_qty) || 0;
+        if (lineField(line, 'fact_markdown_qty') === null) {
+          line.fact_markdown_qty = 0;
         }
+        if (typeof line.markdown_reason !== 'string') line.markdown_reason = '';
+        if (typeof line.comment !== 'string') line.comment = '';
 
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.min = '0';
-        input.step = '1';
-        input.className = 'movement-actual-input';
-        const initialActual = rowActualQty(row);
-        input.value = initialActual === null ? '' : String(initialActual);
-        input.setAttribute(
+        const bufferInput = document.createElement('input');
+        bufferInput.type = 'number';
+        bufferInput.min = '0';
+        bufferInput.step = '1';
+        bufferInput.className = 'movement-actual-input movement-buffer-input';
+        bufferInput.value = String(Number(line.fact_buffer_qty) || 0);
+        bufferInput.setAttribute(
           'aria-label',
-          `Фактически перемещено: ${block.name}, ${locationTitle(item)}`
+          `Факт в буфер Б-02: ${block.name}, ${locationTitle(item)}`
         );
 
-        const area = makeSupplierComment(supplier || item);
+        const markdownInput = document.createElement('input');
+        markdownInput.type = 'number';
+        markdownInput.min = '0';
+        markdownInput.step = '1';
+        markdownInput.className = 'movement-actual-input movement-markdown-input';
+        markdownInput.value = String(Number(line.fact_markdown_qty) || 0);
+        markdownInput.setAttribute(
+          'aria-label',
+          `Факт в уценку У-01: ${block.name}, ${locationTitle(item)}`
+        );
 
-        input.addEventListener('input', () => {
-          const value = Number(input.value);
-          const qty = Number.isInteger(value) && value >= 0 ? value : null;
-          if (supplier) {
-            supplier.actual_qty = qty;
-            item.actual_qty = supplierActualQty(item);
-          } else {
-            item.actual_qty = qty;
-          }
-          syncOverState(tr, qty, rowPlannedQty(row), area);
+        const reasonArea = document.createElement('textarea');
+        reasonArea.rows = 2;
+        reasonArea.maxLength = 2000;
+        reasonArea.className = 'movement-reason-input';
+        reasonArea.value = line.markdown_reason || '';
+
+        const area = makeSupplierComment(line);
+
+        const sync = () => {
+          const buffer = Number(bufferInput.value);
+          const markdown = Number(markdownInput.value);
+          line.fact_buffer_qty =
+            Number.isInteger(buffer) && buffer >= 0 ? buffer : null;
+          line.fact_markdown_qty =
+            Number.isInteger(markdown) && markdown >= 0 ? markdown : null;
+          syncOverState(
+            tr,
+            line.fact_buffer_qty,
+            line.fact_markdown_qty,
+            rowPlannedQty(row),
+            area,
+            reasonArea
+          );
           refresh();
+        };
+        bufferInput.addEventListener('input', sync);
+        markdownInput.addEventListener('input', sync);
+        reasonArea.addEventListener('input', () => {
+          line.markdown_reason = reasonArea.value;
         });
         area.addEventListener('input', () => {
           refresh();
         });
-        syncOverState(tr, initialActual, rowPlannedQty(row), area);
+        syncOverState(
+          tr,
+          line.fact_buffer_qty,
+          line.fact_markdown_qty,
+          rowPlannedQty(row),
+          area,
+          reasonArea
+        );
 
-        tr.append(detailCell(input, 'num'), detailCell(area));
-      } else {
-        const actual = rowActualQty(row);
         tr.append(
-          detailCell(actual === null ? '—' : formatNumber(actual), 'num'),
+          detailCell(bufferInput, 'num'),
+          detailCell(markdownInput, 'num'),
+          detailCell(reasonArea),
+          detailCell(area)
+        );
+      } else {
+        const buffer = rowBufferQty(row);
+        const markdown = rowMarkdownQty(row);
+        tr.append(
+          detailCell(buffer === null ? '—' : formatNumber(buffer), 'num'),
+          detailCell(formatNumber(markdown), 'num'),
+          detailCell(rowReason(row) || '—'),
           detailCell((supplier ? supplier.comment : item.comment) || '—')
         );
       }
@@ -807,9 +901,17 @@
     const footRow = document.createElement('tr');
     const labelCell = detailCell('Итого по партии');
     labelCell.className = 'movement-total-label';
+    labelCell.colSpan = 2;
     const planTotalCell = detailCell('—', 'num movement-total-plan');
-    const actualTotalCell = detailCell('—', 'num movement-total-actual');
-    footRow.append(labelCell, planTotalCell, actualTotalCell, detailCell(''));
+    const bufferTotalCell = detailCell('—', 'num movement-total-buffer');
+    const markdownTotalCell = detailCell('—', 'num movement-total-markdown');
+    footRow.append(
+      labelCell,
+      planTotalCell,
+      bufferTotalCell,
+      markdownTotalCell,
+      detailCell('')
+    );
     tfoot.append(footRow);
     table.append(tfoot);
     section.append(table);
@@ -817,77 +919,31 @@
     const verdicts = renderBlockVerdicts(block);
     if (verdicts) section.append(verdicts);
 
-    // Блок уточнения итогового количества к возврату — только при ручном
-    // вводе и только когда хотя бы в одной строке факт разошёлся с планом.
-    const totalBox = createEl('div', 'movement-block-total');
-    totalBox.hidden = true;
-    const totalLabel = createEl(
-      'span',
-      'movement-block-total-label',
-      'Итого к возврату поставщику, шт.'
-    );
-    const totalInput = document.createElement('input');
-    totalInput.type = 'number';
-    totalInput.min = '0';
-    totalInput.step = '1';
-    totalInput.className = 'movement-batch-total-input';
-    totalInput.placeholder = 'Кол-во, шт.';
-    totalInput.setAttribute(
-      'aria-label',
-      `Итого к возврату поставщику по партии ${block.batchId || ''}`
-    );
-    // Жёсткий лимит — плановый остаток партии. Всё, что выявлено сверх плана,
-    // в возврат не заявляется.
-    const plannedLimit = Math.max(
-      0,
-      Math.trunc(Number(block.plannedQty) || 0)
-    );
-    totalInput.max = String(plannedLimit);
-
-    const totalComment = makeEmployeeComment(
-      'movement-block-total-comment',
-      'Необязательно'
-    );
-
-    const totalHint = createEl(
-      'span',
-      'movement-block-total-hint',
-      plannedCapHint(plannedLimit)
-    );
-
-    const totalCommentField = createEl('label', 'movement-block-total-field');
-    totalCommentField.append(
-      createEl(
-        'span',
-        'movement-block-total-field-label',
-        'Комментарий сотрудника'
-      )
-    );
-    totalCommentField.append(totalComment);
-
-    let totalTouched = false;
-    totalInput.addEventListener('input', () => {
-      totalTouched = true;
-    });
-    totalBox.append(totalLabel, totalInput, totalCommentField, totalHint);
-    section.append(totalBox);
-
     function refresh() {
       const plannedTotal = block.rows.reduce(
         (sum, entry) => sum + rowPlannedQty(entry),
         0
       );
-      const actuals = block.rows.map(rowActualQty);
-      const allKnown = actuals.every((value) => value !== null);
-      const actualTotal = actuals.reduce(
+      const buffers = block.rows.map(rowBufferQty);
+      const markdowns = block.rows.map(rowMarkdownQty);
+      const allKnown = buffers.every((value) => value !== null);
+      const bufferTotal = buffers.reduce(
+        (sum, value) => sum + (Number(value) || 0),
+        0
+      );
+      const markdownTotal = markdowns.reduce(
         (sum, value) => sum + (Number(value) || 0),
         0
       );
 
       planTotalCell.textContent = formatNumber(plannedTotal);
-      actualTotalCell.textContent = allKnown ? formatNumber(actualTotal) : '—';
+      bufferTotalCell.textContent = allKnown
+        ? formatNumber(bufferTotal)
+        : '—';
+      markdownTotalCell.textContent = allKnown
+        ? formatNumber(markdownTotal)
+        : '—';
 
-      let hasDiscrepancy = false;
       rowRecords.forEach((record) => {
         const { tr, item, supplier } = record;
         if (rowNeedsAttention(item, supplier)) {
@@ -895,23 +951,7 @@
         } else {
           tr.classList.remove('is-attention');
         }
-        const actual = rowActualQty(record);
-        if (actual !== null && Number(actual) !== rowPlannedQty(record)) {
-          hasDiscrepancy = true;
-        }
       });
-
-      const allowed = Math.min(actualTotal, plannedLimit);
-
-      if (editable && hasDiscrepancy) {
-        totalBox.hidden = false;
-        if (!totalTouched) totalInput.value = String(allowed);
-        totalInput.max = String(plannedLimit);
-        totalHint.textContent = plannedCapHint(plannedLimit);
-      } else {
-        totalBox.hidden = true;
-        totalTouched = false;
-      }
     }
 
     // Панель быстрого подтверждения для партии, которую логист прислал с
@@ -1286,22 +1326,26 @@
           );
           if (!item) return;
 
-          const input = row.querySelector('.movement-actual-input');
+          const bufferInput = row.querySelector('.movement-buffer-input');
+          const markdownInput = row.querySelector('.movement-markdown-input');
+          const reasonArea = row.querySelector('.movement-reason-input');
           const area = row.querySelector('.movement-comment-input');
           const supplierItemId = row.dataset.supplierItemId;
 
-          if (supplierItemId) {
-            const supplier = itemSuppliers(item).find(
-              (entry) =>
-                String(entry.supplier_item_id) === String(supplierItemId)
-            );
-            if (!supplier) return;
-            if (input) supplier.actual_qty = parseQtyInput(input);
-            if (area) supplier.comment = area.value;
-          } else {
-            if (input) item.actual_qty = parseQtyInput(input);
-            if (area) item.comment = area.value;
+          const line = supplierItemId
+            ? itemSuppliers(item).find(
+                (entry) =>
+                  String(entry.supplier_item_id) === String(supplierItemId)
+              )
+            : item;
+          if (!line) return;
+
+          if (bufferInput) line.fact_buffer_qty = parseQtyInput(bufferInput);
+          if (markdownInput) {
+            line.fact_markdown_qty = parseQtyInput(markdownInput);
           }
+          if (reasonArea) line.markdown_reason = reasonArea.value;
+          if (area) line.comment = area.value;
         });
       });
 
@@ -1312,95 +1356,45 @@
 
   // Итоговое количество к возврату, которое сотрудник уточнил в карточках с
   // расхождением, отправляем вместе с завершением подсчёта.
-  function collectBatchOverrides() {
-    const overrides = [];
-    document
-      .querySelectorAll(
-        '#movement-detail-body .movement-block[data-batch-id]'
-      )
-      .forEach((section) => {
-        const totalBox = section.querySelector('.movement-block-total');
-        if (!totalBox || totalBox.hidden) return;
-        const input = totalBox.querySelector('.movement-batch-total-input');
-        if (!input) return;
-
-        const raw = String(input.value).trim();
-        const qty = raw === '' ? NaN : Number(raw);
-        if (!Number.isInteger(qty) || qty < 0) {
-          throw new Error(
-            'Укажите целое неотрицательное количество к возврату'
-          );
-        }
-
-        const max = Number(input.max);
-        if (Number.isFinite(max) && qty > max) {
-          throw new Error(
-            `К возврату можно заявить не более планового остатка — ` +
-              `${formatNumber(max)} шт.`
-          );
-        }
-
-        const commentArea = totalBox.querySelector(
-          '.movement-block-total-comment'
-        );
-
-        overrides.push({
-          batch_id: Number(section.dataset.batchId),
-          qty_counted: qty,
-          comment: commentArea ? commentArea.value.trim() : '',
-        });
-      });
-    return overrides;
+  // Проверка строки задания: два факта заполнены, превышение плана
+  // прокомментировано, уценка обоснована.
+  function lineValidationError(line, label) {
+    const buffer = Number(line.fact_buffer_qty);
+    const markdown = Number(line.fact_markdown_qty);
+    if (!Number.isInteger(buffer) || buffer < 0) {
+      return `Заполните факт Б-02: ${label}`;
+    }
+    if (!Number.isInteger(markdown) || markdown < 0) {
+      return `Заполните факт У-01: ${label}`;
+    }
+    if (
+      buffer + markdown > Number(line.planned_qty || 0) &&
+      !String(line.comment || '').trim()
+    ) {
+      return `Факт больше плана — заполните комментарий склада: ${label}`;
+    }
+    if (markdown > 0 && !String(line.markdown_reason || '').trim()) {
+      return `Укажите причину уценки: ${label}`;
+    }
+    return null;
   }
 
   async function complete() {
     if (!state.movement) return;
     syncInputsIntoState();
-    const hasInvalidActual = (item) => {
+    for (const item of state.items) {
       const suppliers = itemSuppliers(item);
-      if (suppliers.length) {
-        return suppliers.some(
-          (supplier) =>
-            supplier.actual_qty === null ||
-            !Number.isInteger(supplier.actual_qty)
-        );
+      const lines = suppliers.length ? suppliers : [item];
+      for (const line of lines) {
+        const label = suppliers.length
+          ? `${item.name} — ${line.name}`
+          : item.name;
+        const error = lineValidationError(line, label);
+        if (error) {
+          notifyError(error);
+          return;
+        }
       }
-      return item.actual_qty === null || !Number.isInteger(item.actual_qty);
-    };
-    if (state.items.some(hasInvalidActual)) {
-      notifyError('Заполните фактическое количество по каждому поставщику');
-      return;
-    }
-
-    const overWithoutComment = state.items.some((item) => {
-      const suppliers = itemSuppliers(item);
-      if (suppliers.length) {
-        return suppliers.some(
-          (supplier) =>
-            Number.isInteger(supplier.actual_qty) &&
-            Number(supplier.actual_qty) > Number(supplier.planned_qty || 0) &&
-            !String(supplier.comment || '').trim()
-        );
-      }
-      return (
-        Number.isInteger(item.actual_qty) &&
-        Number(item.actual_qty) > Number(item.planned_qty || 0) &&
-        !String(item.comment || '').trim()
-      );
-    });
-    if (overWithoutComment) {
-      notifyError(
-        'Факт превышает план — заполните комментарий склада по этим позициям'
-      );
-      return;
-    }
-
-    let batchOverrides;
-    try {
-      batchOverrides = collectBatchOverrides();
-    } catch (error) {
-      notifyError(error.message || 'Проверьте количество к возврату');
-      return;
     }
 
     const button = q('movement-complete');
@@ -1414,20 +1408,39 @@
           body: JSON.stringify({
             items: state.items.map((item) => {
               const suppliers = itemSuppliers(item);
+              if (suppliers.length) {
+                return {
+                  item_id: item.item_id,
+                  fact_buffer_qty: suppliers.reduce(
+                    (sum, supplier) =>
+                      sum + (Number(supplier.fact_buffer_qty) || 0),
+                    0
+                  ),
+                  fact_markdown_qty: suppliers.reduce(
+                    (sum, supplier) =>
+                      sum + (Number(supplier.fact_markdown_qty) || 0),
+                    0
+                  ),
+                  markdown_reason: item.markdown_reason || '',
+                  comment: item.comment || '',
+                  suppliers: suppliers.map((supplier) => ({
+                    supplier_item_id: supplier.supplier_item_id,
+                    fact_buffer_qty: Number(supplier.fact_buffer_qty) || 0,
+                    fact_markdown_qty: Number(supplier.fact_markdown_qty) || 0,
+                    markdown_reason: supplier.markdown_reason || '',
+                    comment: supplier.comment || '',
+                  })),
+                };
+              }
               return {
                 item_id: item.item_id,
-                actual_qty: suppliers.length
-                  ? supplierActualQty(item)
-                  : item.actual_qty,
+                fact_buffer_qty: Number(item.fact_buffer_qty) || 0,
+                fact_markdown_qty: Number(item.fact_markdown_qty) || 0,
+                markdown_reason: item.markdown_reason || '',
                 comment: item.comment || '',
-                suppliers: suppliers.map((supplier) => ({
-                  supplier_item_id: supplier.supplier_item_id,
-                  actual_qty: supplier.actual_qty,
-                  comment: supplier.comment || '',
-                })),
+                suppliers: [],
               };
             }),
-            batches: batchOverrides,
             employee_name: cabinetEmployee(),
           }),
         }

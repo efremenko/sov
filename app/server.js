@@ -2120,19 +2120,16 @@ function buildMovementPdf(movement) {
     // Таблица
     // -----------------------------------------------------------------
     const columns = [
-      { key: 'index', label: '№', width: 18, align: 'center' },
-      { key: 'sku', label: 'SKU', width: 56 },
-      { key: 'barcode', label: 'Штрихкод', width: 58 },
-      { key: 'product', label: 'Наименование', width: 112 },
-      { key: 'plan', label: 'Плановое\nкол-во, шт.', width: 46, align: 'center' },
-      {
-        key: 'fact',
-        label: 'Фактически\nперемещено, шт.',
-        width: 62,
-        align: 'center',
-      },
-      { key: 'comment', label: 'Комментарий\nсклада', width: 82 },
-      { key: 'location', label: 'Откуда забрать\n(место хранения)', width: 88 },
+      { key: 'index', label: '№', width: 16, align: 'center' },
+      { key: 'sku', label: 'SKU', width: 48 },
+      { key: 'barcode', label: 'Штрихкод', width: 46 },
+      { key: 'product', label: 'Наименование', width: 96 },
+      { key: 'plan', label: 'Плановое\nкол-во, шт.', width: 38, align: 'center' },
+      { key: 'fact', label: 'Факт\nБ-02, шт.', width: 46, align: 'center' },
+      { key: 'markdown', label: 'Факт\nУ-01, шт.', width: 40, align: 'center' },
+      { key: 'reason', label: 'Причина\nуценки', width: 64 },
+      { key: 'comment', label: 'Комментарий\nсклада', width: 62 },
+      { key: 'location', label: 'Откуда забрать\n(место хранения)', width: 66 },
     ];
 
     const widths = Object.fromEntries(
@@ -2298,16 +2295,18 @@ function buildMovementPdf(movement) {
         });
       columnX += widths.plan;
 
-      // Фактически перемещено в буфер: заполнено — печатаем, иначе графа для отметки
-      const hasFact =
-        line.warehouse_actual_qty !== null &&
-        line.warehouse_actual_qty !== undefined;
+      // Факт в буфер возврата (Б-02): заполнено — печатаем, иначе графа для отметки
+      const bufferValue =
+        line.fact_buffer_qty !== null && line.fact_buffer_qty !== undefined
+          ? Number(line.fact_buffer_qty)
+          : line.warehouse_actual_qty;
+      const hasFact = bufferValue !== null && bufferValue !== undefined;
       if (hasFact) {
         doc
           .font('PT-Bold')
           .fontSize(8.5)
           .fillColor('#143d25')
-          .text(formatNumber(line.warehouse_actual_qty), columnX + 3, y + 8, {
+          .text(formatNumber(bufferValue), columnX + 3, y + 8, {
             width: widths.fact - 6,
             align: 'center',
           });
@@ -2319,6 +2318,40 @@ function buildMovementPdf(movement) {
           .stroke();
       }
       columnX += widths.fact;
+
+      // Факт в зону уценки (У-01)
+      const markdownValue = Number(line.fact_markdown_qty) || 0;
+      if (
+        line.fact_markdown_qty !== null &&
+        line.fact_markdown_qty !== undefined
+      ) {
+        doc
+          .font('PT-Bold')
+          .fontSize(8.5)
+          .fillColor(markdownValue > 0 ? '#b85f08' : '#143d25')
+          .text(formatNumber(markdownValue), columnX + 3, y + 8, {
+            width: widths.markdown - 6,
+            align: 'center',
+          });
+      } else {
+        doc
+          .rect(columnX + 5, y + 6, widths.markdown - 10, rowHeight - 12)
+          .lineWidth(0.5)
+          .strokeColor('#c8d6c6')
+          .stroke();
+      }
+      columnX += widths.markdown;
+
+      // Причина уценки
+      doc
+        .font('PT')
+        .fontSize(6.2)
+        .fillColor('#5d6f63')
+        .text(line.markdown_reason || '', columnX + 4, y + 6, {
+          width: widths.reason - 8,
+          lineGap: 0,
+        });
+      columnX += widths.reason;
 
       // Комментарий склада
       doc
@@ -2365,7 +2398,8 @@ function buildMovementPdf(movement) {
       .fontSize(7.2)
       .fillColor('#6b7a70')
       .text(
-        'Графа «Фактически перемещено в буфер, шт.» заполняется сотрудником вручную при отборе товара.',
+        'Графы «Факт Б-02, шт.» (буфер возврата) и «Факт У-01, шт.» (зона уценки) ' +
+          'заполняются сотрудником вручную при отборе товара.',
         startX,
         y + 10,
         { width: tableWidth }
@@ -2402,7 +2436,7 @@ function buildMovementPdf(movement) {
         .fontSize(7)
         .fillColor('#7a8a7f')
         .text(
-          'СОВ · Задание на перемещение в буферную зону · графа «Фактически перемещено» заполняется вручную',
+          'СОВ · Задание на перемещение в буферную зону · графа «Факт Б-02 / У-01» заполняется вручную',
           left,
           doc.page.height - 24,
           { width: contentWidth - 92, lineBreak: false }
@@ -2746,7 +2780,8 @@ async function loadMovementSuppliers(queryable, movementId) {
   const { rows } = await queryable.query(
     `SELECT
        id AS supplier_item_id, item_id, supplier_id, supplier_name,
-       supply_numbers, batch_ids, plan_qty, actual_qty, comment, verified_qty
+       supply_numbers, batch_ids, plan_qty, actual_qty, comment, verified_qty,
+       fact_buffer_qty, fact_markdown_qty, markdown_reason
      FROM return_movement_item_supplier
      WHERE movement_id = $1
      ORDER BY plan_qty DESC, supplier_name`,
@@ -2769,6 +2804,11 @@ async function loadMovementSuppliers(queryable, movementId) {
       comment: row.comment || '',
       verified_qty:
         row.verified_qty === null ? null : Number(row.verified_qty),
+      fact_buffer_qty:
+        row.fact_buffer_qty === null ? null : Number(row.fact_buffer_qty),
+      fact_markdown_qty:
+        row.fact_markdown_qty === null ? null : Number(row.fact_markdown_qty),
+      markdown_reason: row.markdown_reason || '',
     });
   }
   return byItem;
@@ -2780,8 +2820,8 @@ async function loadBufferTaskItems(movementId) {
       `SELECT
          id AS item_id, line_no, location_code, location_name, sku, barcode,
          product_name, plan_qty, batch_ids, warehouse_actual_qty,
-         warehouse_comment, verified_qty, discrepancy_reason, ai_note,
-         requires_manual_check
+         warehouse_comment, verified_qty, fact_buffer_qty, fact_markdown_qty,
+         markdown_reason, discrepancy_reason, ai_note, requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,
@@ -2814,6 +2854,11 @@ function bufferItemView(row) {
       row.warehouse_actual_qty === null ? null : Number(row.warehouse_actual_qty),
     comment: row.warehouse_comment || '',
     verified_qty: row.verified_qty === null ? null : Number(row.verified_qty),
+    fact_buffer_qty:
+      row.fact_buffer_qty === null ? null : Number(row.fact_buffer_qty),
+    fact_markdown_qty:
+      row.fact_markdown_qty === null ? null : Number(row.fact_markdown_qty),
+    markdown_reason: row.markdown_reason || '',
     discrepancy_reason: row.discrepancy_reason || null,
     discrepancy_label: row.discrepancy_reason
       ? reasonLabel(row.discrepancy_reason)
@@ -2824,10 +2869,66 @@ function bufferItemView(row) {
   };
 }
 
+// Разбор фактического количества из строки запроса. Поддерживает новый формат
+// (fact_buffer_qty / fact_markdown_qty) и старый (actual_qty / qty): старое
+// количество трактуем как буфер возврата (Б-02), уценки не было.
+function readFactQty(raw, bufferKey, fallbackKeys, label, defaultValue) {
+  let found = false;
+  let value;
+  if (raw && raw[bufferKey] !== undefined && raw[bufferKey] !== null) {
+    value = raw[bufferKey];
+    found = true;
+  } else if (Array.isArray(fallbackKeys)) {
+    for (const key of fallbackKeys) {
+      if (raw && raw[key] !== undefined && raw[key] !== null) {
+        value = raw[key];
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found) {
+    if (defaultValue !== undefined) return defaultValue;
+    throw httpError(400, `${label} должно быть целым неотрицательным`);
+  }
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 0) {
+    throw httpError(400, `${label} должно быть целым неотрицательным`);
+  }
+  return number;
+}
+
+function readFactText(raw, key) {
+  return raw && typeof raw[key] === 'string'
+    ? raw[key].trim().slice(0, 2000)
+    : '';
+}
+
+// Проверки строки задания: факт больше плана требует комментария склада,
+// уценка — причины.
+function assertFactLine(label, planQty, buffer, markdown, reason, comment) {
+  if (buffer + markdown > planQty && !comment) {
+    throw httpError(
+      400,
+      `Факт по позиции ${label} превышает план — ` +
+        'заполните комментарий склада',
+      'COMMENT_REQUIRED'
+    );
+  }
+  if (markdown > 0 && !reason) {
+    throw httpError(
+      400,
+      `Укажите причину отправки в уценку: ${label}`,
+      'REASON_REQUIRED'
+    );
+  }
+}
+
 // Сохраняет фактические данные логиста по позициям задания (общий сценарий для
-// публичной ссылки и ручного завершения в кабинете). Если у позиции есть
-// разбивка по поставщикам, факт принимается по каждой строке поставщика,
-// а итог позиции считается суммой.
+// публичной ссылки и ручного завершения в кабинете). По каждой позиции
+// фиксируются два факта: в буфер возврата (Б-02) и в зону уценки (У-01), а для
+// уценки — причина. Если у позиции есть разбивка по поставщикам, факты
+// принимаются по каждой строке поставщика, а итог позиции считается суммой.
 async function saveMovementActuals(client, movementId, rawItems) {
   const [itemsResult, suppliersByItem] = await Promise.all([
     client.query(
@@ -2856,32 +2957,48 @@ async function saveMovementActuals(client, movementId, rawItems) {
 
     if (!supplierRows.length) {
       // Задание создано до появления разбивки: работаем по строке целиком.
-      const qty = Number(raw && (raw.actual_qty ?? raw.qty));
-      if (!Number.isInteger(qty) || qty < 0) {
-        throw httpError(
-          400,
-          'Фактическое количество должно быть целым неотрицательным'
-        );
-      }
-      const comment =
-        typeof raw.comment === 'string' ? raw.comment.trim().slice(0, 2000) : '';
-
-      if (qty > planQty && !comment) {
-        throw httpError(
-          400,
-          `Факт по позиции «${productName}» превышает план — ` +
-            'заполните комментарий склада',
-          'COMMENT_REQUIRED'
-        );
-      }
+      const buffer = readFactQty(
+        raw,
+        'fact_buffer_qty',
+        ['actual_qty', 'qty'],
+        'Фактическое количество'
+      );
+      const markdown = readFactQty(
+        raw,
+        'fact_markdown_qty',
+        [],
+        'Количество в уценку',
+        0
+      );
+      const reason = readFactText(raw, 'markdown_reason');
+      const comment = readFactText(raw, 'comment');
+      assertFactLine(
+        `«${productName}»`,
+        planQty,
+        buffer,
+        markdown,
+        reason,
+        comment
+      );
 
       await client.query(
         `UPDATE return_movement_item
          SET warehouse_actual_qty = $2,
-             warehouse_comment = NULLIF($3, ''),
-             verified_qty = $2
-         WHERE id = $1 AND movement_id = $4`,
-        [itemId, qty, comment, movementId]
+             fact_buffer_qty = $3,
+             fact_markdown_qty = $4,
+             markdown_reason = NULLIF($5, ''),
+             warehouse_comment = NULLIF($6, ''),
+             verified_qty = $3
+         WHERE id = $1 AND movement_id = $7`,
+        [
+          itemId,
+          buffer + markdown,
+          buffer,
+          markdown,
+          reason,
+          comment,
+          movementId,
+        ]
       );
       continue;
     }
@@ -2915,7 +3032,9 @@ async function saveMovementActuals(client, movementId, rawItems) {
       }
     }
 
-    let totalQty = 0;
+    let totalBuffer = 0;
+    let totalMarkdown = 0;
+    const reasons = [];
     const supplierComments = [];
 
     for (const supplier of supplierRows) {
@@ -2927,45 +3046,50 @@ async function saveMovementActuals(client, movementId, rawItems) {
         );
       }
 
-      const qty = Number(entry.actual_qty ?? entry.qty);
-      if (!Number.isInteger(qty) || qty < 0) {
-        throw httpError(
-          400,
-          'Фактическое количество должно быть целым неотрицательным'
-        );
-      }
-
-      const comment =
-        typeof entry.comment === 'string'
-          ? entry.comment.trim().slice(0, 2000)
-          : '';
+      const label = `«${productName}» (${supplier.name})`;
+      const buffer = readFactQty(
+        entry,
+        'fact_buffer_qty',
+        ['actual_qty', 'qty'],
+        'Фактическое количество'
+      );
+      const markdown = readFactQty(
+        entry,
+        'fact_markdown_qty',
+        [],
+        'Количество в уценку',
+        0
+      );
+      const reason = readFactText(entry, 'markdown_reason');
+      const comment = readFactText(entry, 'comment');
 
       const supplierPlan = Number(supplier.planned_qty) || 0;
-      if (qty > supplierPlan && !comment) {
-        throw httpError(
-          400,
-          `Факт по позиции «${productName}» (${supplier.name}) превышает ` +
-            'план — заполните комментарий склада',
-          'COMMENT_REQUIRED'
-        );
-      }
+      assertFactLine(label, supplierPlan, buffer, markdown, reason, comment);
 
       await client.query(
         `UPDATE return_movement_item_supplier
          SET actual_qty = $2,
-             comment = NULLIF($3, ''),
-             verified_qty = $2
-         WHERE id = $1 AND item_id = $4 AND movement_id = $5`,
+             fact_buffer_qty = $3,
+             fact_markdown_qty = $4,
+             markdown_reason = NULLIF($5, ''),
+             comment = NULLIF($6, ''),
+             verified_qty = $3
+         WHERE id = $1 AND item_id = $7 AND movement_id = $8`,
         [
           supplier.supplier_item_id,
-          qty,
+          buffer + markdown,
+          buffer,
+          markdown,
+          reason,
           comment,
           itemId,
           movementId,
         ]
       );
 
-      totalQty += qty;
+      totalBuffer += buffer;
+      totalMarkdown += markdown;
+      if (reason && !reasons.includes(reason)) reasons.push(reason);
       if (comment) {
         supplierComments.push(`${supplier.name}: ${comment}`);
       }
@@ -2979,10 +3103,21 @@ async function saveMovementActuals(client, movementId, rawItems) {
     await client.query(
       `UPDATE return_movement_item
        SET warehouse_actual_qty = $2,
-           warehouse_comment = NULLIF($3, ''),
-           verified_qty = $2
-       WHERE id = $1 AND movement_id = $4`,
-      [itemId, totalQty, itemComment, movementId]
+           fact_buffer_qty = $3,
+           fact_markdown_qty = $4,
+           markdown_reason = NULLIF($5, ''),
+           warehouse_comment = NULLIF($6, ''),
+           verified_qty = $3
+       WHERE id = $1 AND movement_id = $7`,
+      [
+        itemId,
+        totalBuffer + totalMarkdown,
+        totalBuffer,
+        totalMarkdown,
+        reasons.join('; ').slice(0, 2000),
+        itemComment,
+        movementId,
+      ]
     );
   }
 }
@@ -3015,6 +3150,7 @@ async function loadMovementForCard(movementId) {
          sku, barcode, product_name, batch_ids, batch_numbers,
          plan_qty, is_display, note,
          warehouse_actual_qty, warehouse_comment, verified_qty,
+         fact_buffer_qty, fact_markdown_qty, markdown_reason,
          discrepancy_reason, ai_note, requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
@@ -3163,7 +3299,8 @@ async function loadMovementForDispatch(movementId) {
   const [linesResult, suppliersByItem] = await Promise.all([
     pool.query(
       `SELECT id, sku, barcode, product_name, plan_qty, location_code,
-              location_name, warehouse_actual_qty, warehouse_comment, note
+              location_name, warehouse_actual_qty, warehouse_comment, note,
+              fact_buffer_qty, fact_markdown_qty, markdown_reason
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,
@@ -3327,6 +3464,25 @@ app.post('/api/public/buffer-tasks/:token/submit', async (req, res, next) => {
 
       await saveMovementActuals(client, movement.id, rawItems);
 
+      // Факты логиста сразу раскладываем по партиям: подтверждённое количество
+      // к возврату (Б-02) попадает в batch_count, а партия получает статус
+      // «ожидает отправки» или «ожидает подтверждения» (излишек/ноль).
+      const { stats } = await loadMovementBatchStats(client, movement.id);
+      const statusByBatch = computeMovementBatchStatuses(stats);
+      await applyMovementBatchStatuses(
+        client,
+        stats,
+        statusByBatch,
+        locked.facility_id,
+        TASK_EXECUTOR
+      );
+      await syncMovementBatchCounts(
+        client,
+        stats,
+        TASK_EXECUTOR,
+        locked.facility_id
+      );
+
       await client.query(
         `UPDATE return_movement
          SET task_status = 'completed', completed_at = now(),
@@ -3403,6 +3559,7 @@ app.get('/api/cabinet/buffer-tasks', async (req, res, next) => {
         `SELECT
            id AS item_id, movement_id, line_no, sku, barcode, product_name,
            plan_qty, warehouse_actual_qty, warehouse_comment, verified_qty,
+           fact_buffer_qty, fact_markdown_qty, markdown_reason,
            discrepancy_reason, ai_note, requires_manual_check
          FROM return_movement_item
          WHERE movement_id = ANY($1::bigint[])
@@ -3673,11 +3830,12 @@ app.post(
 
         await client.query(
           `INSERT INTO batch_count
-             (batch_id, facility_id, qty_counted, counted_by, comment)
-           VALUES ($1, $2, $3, $4, NULLIF($5, ''))
+             (batch_id, facility_id, qty_counted, qty_buffer, counted_by, comment)
+           VALUES ($1, $2, $3, $3, $4, NULLIF($5, ''))
            ON CONFLICT (batch_id) DO UPDATE SET
              facility_id = EXCLUDED.facility_id,
              qty_counted = EXCLUDED.qty_counted,
+             qty_buffer = EXCLUDED.qty_buffer,
              counted_by = EXCLUDED.counted_by,
              comment = EXCLUDED.comment,
              counted_at = now()`,

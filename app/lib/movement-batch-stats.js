@@ -44,8 +44,14 @@ function aggregateMovementBatchStats(items, suppliers) {
       stat = {
         batchId: id,
         totalPlannedQty: 0,
+        // totalActualQty — всё найденное количество (буфер + уценка).
         totalActualQty: 0,
+        // totalVerifiedQty / totalBufferQty — количество к возврату (Б-02).
         totalVerifiedQty: 0,
+        totalBufferQty: 0,
+        // totalMarkdownQty — количество в зону уценки (У-01).
+        totalMarkdownQty: 0,
+        markdownReasons: [],
         locations: new Map(),
         itemIds: new Set(),
       };
@@ -58,7 +64,7 @@ function aggregateMovementBatchStats(items, suppliers) {
     const key = String(itemId);
     let location = stat.locations.get(key);
     if (!location) {
-      location = { itemId: key, plannedQty: 0, actualQty: 0 };
+      location = { itemId: key, plannedQty: 0, actualQty: 0, bufferQty: 0, markdownQty: 0 };
       stat.locations.set(key, location);
     }
     return location;
@@ -95,24 +101,36 @@ function aggregateMovementBatchStats(items, suppliers) {
     suppliersByItem.get(key).push(supplier);
   }
 
-  function addToItem(itemId, item, batchIds, planned, actual, verified) {
+  function addToItem(itemId, item, batchIds, planned, buffer, markdown, verified, reason) {
     if (!batchIds.length) return;
     const plans =
       batchIds.length === 1 ? [planned] : splitEven(planned, batchIds.length);
-    const actuals =
-      batchIds.length === 1 ? [actual] : splitEven(actual, batchIds.length);
+    const buffers =
+      batchIds.length === 1 ? [buffer] : splitEven(buffer, batchIds.length);
+    const markdowns =
+      batchIds.length === 1
+        ? [markdown]
+        : splitEven(markdown, batchIds.length);
     const verifieds =
       batchIds.length === 1
         ? [verified]
         : splitEven(verified, batchIds.length);
+    const reasonText = typeof reason === 'string' ? reason.trim() : '';
     batchIds.forEach((batchId, index) => {
       const stat = getStat(batchId);
       if (!stat) return;
       stat.itemIds.add(String(itemId));
       const location = getLocation(stat, itemId);
       location.plannedQty += plans[index];
-      location.actualQty += actuals[index];
+      location.bufferQty += buffers[index];
+      location.markdownQty += markdowns[index];
+      location.actualQty += buffers[index] + markdowns[index];
       stat.totalVerifiedQty += verifieds[index];
+      stat.totalBufferQty += buffers[index];
+      stat.totalMarkdownQty += markdowns[index];
+      if (reasonText && markdowns[index] > 0 && !stat.markdownReasons.includes(reasonText)) {
+        stat.markdownReasons.push(reasonText);
+      }
     });
   }
 
@@ -128,18 +146,37 @@ function aggregateMovementBatchStats(items, suppliers) {
             ? supplier.plan_qty
             : supplier.planned_qty
         );
-        const actualRaw = supplier.actual_qty;
-        const actual =
-          actualRaw === null || actualRaw === undefined
+        // Буфер (Б-02): fact_buffer_qty, иначе исторический actual_qty.
+        const bufferRaw =
+          supplier.fact_buffer_qty !== null &&
+          supplier.fact_buffer_qty !== undefined
+            ? supplier.fact_buffer_qty
+            : supplier.actual_qty;
+        const buffer =
+          bufferRaw === null || bufferRaw === undefined ? 0 : toInt(bufferRaw);
+        // Уценка (У-01): fact_markdown_qty.
+        const markdownRaw =
+          supplier.fact_markdown_qty === null ||
+          supplier.fact_markdown_qty === undefined
             ? 0
-            : toInt(actualRaw);
+            : toInt(supplier.fact_markdown_qty);
+        const markdown = Math.max(0, markdownRaw);
         const verifiedRaw =
           supplier.verified_qty === null || supplier.verified_qty === undefined
-            ? actual
+            ? buffer
             : toInt(supplier.verified_qty);
         let batchIds = normalizeBatchIds(supplier.batch_ids);
         if (!batchIds.length) batchIds = fallbackBatchIds;
-        addToItem(itemId, item, batchIds, planned, actual, verifiedRaw);
+        addToItem(
+          itemId,
+          item,
+          batchIds,
+          planned,
+          buffer,
+          markdown,
+          verifiedRaw,
+          supplier.markdown_reason
+        );
       }
       continue;
     }
@@ -152,27 +189,48 @@ function aggregateMovementBatchStats(items, suppliers) {
     const planned = toInt(
       item.plan_qty !== undefined ? item.plan_qty : item.planned_qty
     );
-    const actualRaw =
-      item.warehouse_actual_qty !== undefined
-        ? item.warehouse_actual_qty
-        : item.actual_qty;
-    const actual =
-      actualRaw === null || actualRaw === undefined ? 0 : toInt(actualRaw);
+    const bufferRaw =
+      item.fact_buffer_qty !== null && item.fact_buffer_qty !== undefined
+        ? item.fact_buffer_qty
+        : item.warehouse_actual_qty !== undefined
+          ? item.warehouse_actual_qty
+          : item.actual_qty;
+    const buffer =
+      bufferRaw === null || bufferRaw === undefined ? 0 : toInt(bufferRaw);
+    const markdown =
+      item.fact_markdown_qty === null || item.fact_markdown_qty === undefined
+        ? 0
+        : Math.max(0, toInt(item.fact_markdown_qty));
     const verifiedRaw =
       item.verified_qty === null || item.verified_qty === undefined
-        ? actual
+        ? buffer
         : toInt(item.verified_qty);
-    addToItem(itemId, item, batchIds, planned, actual, verifiedRaw);
+    addToItem(
+      itemId,
+      item,
+      batchIds,
+      planned,
+      buffer,
+      markdown,
+      verifiedRaw,
+      item.markdown_reason
+    );
   }
 
   for (const stat of stats.values()) {
     let planned = 0;
     let actual = 0;
+    let buffer = 0;
+    let markdown = 0;
     for (const location of stat.locations.values()) {
       planned += location.plannedQty;
-      actual += location.actualQty;
+      buffer += location.bufferQty;
+      markdown += location.markdownQty;
+      actual += location.bufferQty + location.markdownQty;
     }
     stat.totalPlannedQty = planned;
+    stat.totalBufferQty = buffer;
+    stat.totalMarkdownQty = markdown;
     stat.totalActualQty = actual;
   }
 
@@ -182,14 +240,16 @@ function aggregateMovementBatchStats(items, suppliers) {
 async function loadMovementBatchStats(queryable, movementId) {
   const [itemsResult, suppliersResult] = await Promise.all([
     queryable.query(
-      `SELECT id, batch_ids, plan_qty, warehouse_actual_qty, verified_qty
+      `SELECT id, batch_ids, plan_qty, warehouse_actual_qty, verified_qty,
+              fact_buffer_qty, fact_markdown_qty, markdown_reason
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no, id`,
       [movementId]
     ),
     queryable.query(
-      `SELECT id, item_id, batch_ids, plan_qty, actual_qty, verified_qty
+      `SELECT id, item_id, batch_ids, plan_qty, actual_qty, verified_qty,
+              fact_buffer_qty, fact_markdown_qty, markdown_reason
        FROM return_movement_item_supplier
        WHERE movement_id = $1
        ORDER BY id`,
@@ -276,9 +336,9 @@ async function applyMovementBatchStatuses(
   );
 }
 
-// В batch_count.qty_counted пишем подтверждённое количество
-// (verified_qty, а при его отсутствии — total_actual_qty), не выше
-// документального количества партии qty_received.
+// В batch_count пишем подтверждённое количество к возврату (Б-02) и количество
+// в зону уценки (У-01) с причиной. qty_counted = Б-02 (к возврату поставщику),
+// не выше документального количества партии qty_received.
 async function syncMovementBatchCounts(
   queryable,
   stats,
@@ -286,27 +346,42 @@ async function syncMovementBatchCounts(
   facilityId
 ) {
   const batchIds = [];
-  const qtys = [];
+  const counted = [];
+  const buffer = [];
+  const markdown = [];
+  const reasons = [];
   for (const [batchId, stat] of stats) {
     batchIds.push(Number(batchId));
-    qtys.push(toInt(stat.totalVerifiedQty));
+    counted.push(toInt(stat.totalVerifiedQty));
+    buffer.push(toInt(stat.totalBufferQty));
+    markdown.push(toInt(stat.totalMarkdownQty));
+    reasons.push((stat.markdownReasons || []).join('; ').slice(0, 2000));
   }
   if (!batchIds.length) return;
 
   await queryable.query(
-    `INSERT INTO batch_count (batch_id, facility_id, qty_counted, counted_by)
+    `INSERT INTO batch_count
+       (batch_id, facility_id, qty_counted, qty_buffer, qty_markdown,
+        markdown_reason, counted_by)
      SELECT v.batch_id, b.facility_id,
             LEAST(GREATEST(v.qty_counted, 0), b.qty_received),
-            NULLIF($3, '')
-     FROM unnest($1::bigint[], $2::int[]) AS v(batch_id, qty_counted)
+            LEAST(GREATEST(v.qty_buffer, 0), b.qty_received),
+            GREATEST(v.qty_markdown, 0),
+            NULLIF(v.markdown_reason, ''),
+            NULLIF($6, '')
+     FROM unnest($1::bigint[], $2::int[], $3::int[], $4::int[], $5::text[])
+          AS v(batch_id, qty_counted, qty_buffer, qty_markdown, markdown_reason)
      JOIN stock_batch b ON b.id = v.batch_id
-     WHERE b.facility_id = $4
+     WHERE b.facility_id = $7
      ON CONFLICT (batch_id) DO UPDATE SET
        facility_id = EXCLUDED.facility_id,
        qty_counted = EXCLUDED.qty_counted,
+       qty_buffer = EXCLUDED.qty_buffer,
+       qty_markdown = EXCLUDED.qty_markdown,
+       markdown_reason = EXCLUDED.markdown_reason,
        counted_by = EXCLUDED.counted_by,
        counted_at = now()`,
-    [batchIds, qtys, updatedBy || '', facilityId]
+    [batchIds, counted, buffer, markdown, reasons, updatedBy || '', facilityId]
   );
 }
 
@@ -355,9 +430,10 @@ async function applyMovementBatchOverrides(
 
   await queryable.query(
     `INSERT INTO batch_count
-       (batch_id, facility_id, qty_counted, counted_by, comment)
-     SELECT v.batch_id, b.facility_id, v.qty_counted, NULLIF($3, ''),
-            NULLIF(v.comment, '')
+       (batch_id, facility_id, qty_counted, qty_buffer, qty_markdown,
+        markdown_reason, counted_by, comment)
+     SELECT v.batch_id, b.facility_id, v.qty_counted, v.qty_counted, 0,
+            NULL, NULLIF($3, ''), NULLIF(v.comment, '')
      FROM unnest($1::bigint[], $2::int[], $5::text[])
           AS v(batch_id, qty_counted, comment)
      JOIN stock_batch b ON b.id = v.batch_id
@@ -365,6 +441,9 @@ async function applyMovementBatchOverrides(
      ON CONFLICT (batch_id) DO UPDATE SET
        facility_id = EXCLUDED.facility_id,
        qty_counted = EXCLUDED.qty_counted,
+       qty_buffer = EXCLUDED.qty_buffer,
+       qty_markdown = EXCLUDED.qty_markdown,
+       markdown_reason = EXCLUDED.markdown_reason,
        counted_by = EXCLUDED.counted_by,
        comment = EXCLUDED.comment,
        counted_at = now()`,

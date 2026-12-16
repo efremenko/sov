@@ -718,19 +718,27 @@
 }
 
 .movement-suppliers-block th:nth-child(1) {
-  width: 38%;
+  width: 24%;
 }
 
 .movement-suppliers-block th:nth-child(2) {
-  width: 13%;
+  width: 9%;
 }
 
 .movement-suppliers-block th:nth-child(3) {
-  width: 13%;
+  width: 11%;
 }
 
 .movement-suppliers-block th:nth-child(4) {
-  width: 36%;
+  width: 11%;
+}
+
+.movement-suppliers-block th:nth-child(5) {
+  width: 23%;
+}
+
+.movement-suppliers-block th:nth-child(6) {
+  width: 22%;
 }
 
 .movement-suppliers-block tfoot td {
@@ -853,6 +861,21 @@
   border: 1px solid var(--line, #d6e1d5);
   border-radius: 6px;
   resize: vertical;
+}
+
+.movement-reason-input {
+  width: 100%;
+  min-width: 100px;
+  padding: 4px 6px;
+  font: inherit;
+  border: 1px solid var(--line, #d6e1d5);
+  border-radius: 6px;
+  resize: vertical;
+}
+
+.movement-reason-input.is-required {
+  border-color: #d99a2b;
+  background: #fffdf6;
 }
 
 /* ------------------------------------------------------------------------- */
