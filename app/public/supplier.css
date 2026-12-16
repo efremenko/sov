@@ -114,7 +114,8 @@
 /* Таблица заявок                                                            */
 /* ------------------------------------------------------------------------- */
 .returns-table {
-  min-width: 1040px;
+  width: 100%;
+  min-width: 0;
   table-layout: fixed;
 }
 
@@ -764,7 +765,8 @@ a.request-number:focus-visible {
 /* Соглашения о возврате                                                     */
 /* ------------------------------------------------------------------------- */
 .agreements-table {
-  min-width: 1040px;
+  width: 100%;
+  min-width: 0;
 }
 
 .agreement-number {

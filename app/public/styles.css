@@ -706,25 +706,37 @@ td.num,
 th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* Числовые заголовки переносим по словам: иначе в узких столбцах шапка
+   «слипается» и читается одной длинной строкой. Значения ячеек остаются
+   в одну строку, чтобы числа не разрывались. */
+th.num {
+  white-space: normal;
+}
+
+td.num {
   white-space: nowrap;
 }
 
 /* Дашборд: фиксированная раскладка, чтобы столбцы не «плавали» между
-   страницами выдачи; при нехватке ширины таблица прокручивается. */
+   страницами выдачи. Таблица занимает ширину карточки (без лишней
+   горизонтальной прокрутки), а доли столбцов заданы в colgroup. */
 .dashboard-table {
-  min-width: 1466px;
+  width: 100%;
+  min-width: 0;
   table-layout: fixed;
 }
 
 .dashboard-table th {
-  padding: 9px 6px;
+  padding: 9px 8px;
   font-size: 10px;
   letter-spacing: 0.02em;
   white-space: normal;
 }
 
 .dashboard-table td {
-  padding: 10px 6px;
+  padding: 10px 8px;
 }
 
 .dashboard-table .cell-title {
