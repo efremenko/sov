@@ -40,6 +40,9 @@ const STATUS_LABELS = {
   under_review: 'На согласовании',
   supplier_approved: 'Согласовано поставщиком',
   supplier_rejected: 'Отклонено поставщиком',
+  agreed_in_sov: 'Согласовано в СОВ',
+  returned_to_sale: 'Возвращена в продажу',
+  processing_completed: 'Обработка завершена',
 };
 
 function statusBadge(status) {
@@ -328,92 +331,22 @@ function cell(content, className) {
   return node;
 }
 
-function cellWithSub(title, sub, titleClass) {
-  const wrap = document.createDocumentFragment();
-  const main = createEl('span', titleClass ? `cell-title ${titleClass}` : 'cell-title', title);
-  main.title = title;
-  wrap.append(main);
-  if (sub) wrap.append(createEl('span', 'cell-sub', sub));
+// Колонка «Товар и артикул (SKU)» — одним значением вида
+// «Насос циркуляционный Pro 25/6 · АРТ-013-0058», где артикул берётся
+// у поставщика (supplier_product.supplier_article).
+function productArticleCell(item) {
+  const wrap = document.createElement('span');
+  const name = createEl('span', 'cell-product', item.product_name);
+  name.title = item.product_name;
+  wrap.append(name);
+
+  const article = item.supplier_article || '';
+  if (article) {
+    wrap.append(createEl('span', 'article-sep', ' · '));
+    wrap.append(createEl('span', 'cell-article', article));
+  }
+
   return wrap;
-}
-
-function createReturnRequestCell(item) {
-  if (!item.return_request_number) return '—';
-
-  const title = createEl(
-    'span',
-    'cell-title request-number-text',
-    item.return_request_number
-  );
-  title.title = 'Открыть заявку на возврат';
-
-  const requestId = item.return_request_id;
-  if (requestId) {
-    const open = () => {
-      if (typeof window.openRequestDrawer === 'function') {
-        window.openRequestDrawer(requestId, item.batch_id);
-      }
-    };
-
-    title.addEventListener('click', open);
-    title.tabIndex = 0;
-    title.setAttribute('role', 'link');
-    title.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        open();
-      }
-    });
-  }
-
-  return title;
-}
-
-function createAgreementCell(item) {
-  if (!item.agreement_number || !item.agreement_pdf_url) return '—';
-  const badge = window.createAgreementBadge
-    ? window.createAgreementBadge(
-        item.agreement_pdf_url,
-        item.agreement_number,
-        item.agreement_date
-      )
-    : null;
-  return badge || '—';
-}
-
-function createCountedCell(item) {
-  if (item.qty_counted === null || item.qty_counted === undefined) return '—';
-  const qty = createEl('span', 'qty-value', num(item.qty_counted));
-  if (item.counted_at) {
-    qty.dataset.tooltip = `Подтверждено ${formatDate(item.counted_at)}`;
-    qty.tabIndex = 0;
-    qty.setAttribute(
-      'aria-label',
-      `Подтверждённый остаток ${num(item.qty_counted)} от ${formatDate(item.counted_at)}`
-    );
-  }
-  return qty;
-}
-
-function createApprovedQtyCell(item) {
-  const value = item.return_request_qty_approved;
-  if (value === null || value === undefined) return '—';
-
-  const qty = createEl('span', 'qty-value', num(value));
-  if (
-    item.return_request_decision === 'approved'
-    && item.return_request_qty_comment
-  ) {
-    qty.classList.add('qty-reason');
-    qty.dataset.tooltip = `Причина: ${item.return_request_qty_comment}`;
-    qty.tabIndex = 0;
-    qty.setAttribute(
-      'aria-label',
-      `Согласовано ${num(value)}. Причина: ${item.return_request_qty_comment}`
-    );
-  }
-
-  return qty;
 }
 
 function renderItems(data) {
@@ -426,62 +359,28 @@ function renderItems(data) {
   if (!data.items.length) {
     const row = document.createElement('tr');
     const empty = cell('По выбранным фильтрам ничего не найдено', 'empty');
-    empty.colSpan = 14;
+    empty.colSpan = 7;
     row.append(empty);
     body.append(row);
   } else {
     data.items.forEach((item) => {
       const row = document.createElement('tr');
       if (item.is_dead) row.classList.add('is-dead');
-      if (
-        item.return_request_decision === 'approved'
-        && item.return_request_agreement_eligible === false
-      ) {
-        row.classList.add('is-below-threshold');
-      }
 
-      const supply = document.createDocumentFragment();
-      supply.append(createEl('span', 'cell-title', item.supply_number));
-      supply.append(createEl('span', 'cell-sub', formatDate(item.supply_date)));
-
-      const supplier = cellWithSub(
-        item.supplier_name,
-        `SUP-${String(item.supplier_id).padStart(3, '0')}`,
-        null
-      );
-
-      const store = cellWithSub(
-        item.facility_address || item.facility_name,
-        item.facility_code,
-        null
-      );
-
-      const product = cellWithSub(
-        item.product_name,
-        `${item.sku} · ${item.category_name}`,
-        null
-      );
+      const product = productArticleCell(item);
 
       const days = Number(item.days_without_sale) || 0;
-      const daysText = Number(item.qty_available) <= 0 ? '—' : num(days);
+      let daysClass = 'num cell-days';
+      if (days >= 90) daysClass += ' is-critical';
+      else if (days >= 60) daysClass += ' is-warning';
 
       row.append(
-        cell(supplier),
-        cell(supply),
-        cell(store),
+        cell(item.supplier_name, 'cell-strong'),
+        cell(item.facility_code),
         cell(product),
+        cell(num(days), daysClass),
         cell(num(item.qty_available), 'num cell-strong'),
-        cell(createCountedCell(item), 'num cell-counted'),
-        cell(
-          createApprovedQtyCell(item),
-          'num cell-approved'
-        ),
-        cell(moneyPlain.format(Number(item.unit_cost) || 0), 'num'),
-        cell(moneyPlain.format(Number(item.available_cost) || 0), 'num'),
-        cell(item.last_sale_at ? formatDate(item.last_sale_at) : '–'),
-        cell(daysText, `num cell-days${days >= 30 && Number(item.qty_available) > 0 ? ' is-dead' : ''}`),
-        cell(createReturnRequestCell(item)),
-        cell(createAgreementCell(item), 'agreement-col'),
+        cell(moneyPlain.format(Number(item.available_cost) || 0), 'num cell-cost'),
         cell(statusBadge(item.status), 'status-cell')
       );
 

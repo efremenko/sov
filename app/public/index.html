@@ -76,7 +76,7 @@
 
       <label class="field field-search">
         <span>Поиск</span>
-        <input id="filter-search" type="search" placeholder="Товар, SKU, поставщик, магазин, № заявки">
+        <input id="filter-search" type="search" placeholder="Товар, артикул, поставщик, магазин">
       </label>
     </section>
 
@@ -169,41 +169,27 @@
       <div class="table-wrap">
         <table class="dashboard-table">
           <colgroup>
+            <col style="width: 200px">
+            <col style="width: 92px">
+            <col style="width: 280px">
             <col style="width: 120px">
-            <col style="width: 92px">
-            <col style="width: 132px">
-            <col style="width: 146px">
-            <col style="width: 90px">
-            <col style="width: 130px">
-            <col style="width: 112px">
-            <col style="width: 104px">
-            <col style="width: 92px">
-            <col style="width: 88px">
-            <col style="width: 96px">
-            <col style="width: 92px">
-            <col style="width: 56px">
-            <col style="width: 116px">
+            <col style="width: 110px">
+            <col style="width: 140px">
+            <col style="width: 150px">
           </colgroup>
           <thead>
             <tr>
               <th>Поставщик</th>
-              <th>Поставка</th>
               <th>Магазин</th>
-              <th>Товар</th>
-              <th class="num">Доступно<br>к&nbsp;возврату,<br>шт.</th>
-              <th class="num">Подтверждённый<br>остаток, шт.</th>
-              <th class="num">Согласовано<br>к возврату, шт.</th>
-              <th class="num">Закупочная<br>цена/ед., руб.</th>
-              <th class="num">Стоимость,<br>руб.</th>
-              <th>Последняя<br>продажа</th>
-              <th class="num">Без продаж,<br>дн.</th>
-              <th>Заявка<br>на возврат</th>
-              <th class="agreement-col">СОВ</th>
+              <th>Товар и&nbsp;артикул (SKU)</th>
+              <th class="num">Дней без<br>продаж</th>
+              <th class="num">Остаток,<br>шт.</th>
+              <th class="num">Сумма в закупке,<br>₽</th>
               <th>Статус</th>
             </tr>
           </thead>
           <tbody id="items-body">
-            <tr><td colspan="14" class="empty">Загрузка данных…</td></tr>
+            <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
           </tbody>
         </table>
       </div>

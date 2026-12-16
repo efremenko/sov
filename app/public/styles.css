@@ -641,6 +641,18 @@ button {
   color: #b3261e;
 }
 
+.status-agreed-in-sov {
+  color: #6a3fa0;
+}
+
+.status-returned-to-sale {
+  color: #1e7a34;
+}
+
+.status-processing-completed {
+  color: #5d6f63;
+}
+
 .table-wrap {
   overflow-x: auto;
   border-top: 1px solid var(--line-soft);
@@ -739,6 +751,17 @@ th.num {
   white-space: nowrap;
 }
 
+.cell-product {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.cell-article,
+.article-sep {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .cell-strong {
   font-weight: 750;
   color: var(--orange-deep);
@@ -751,9 +774,19 @@ th.num {
 }
 
 .cell-days {
-  color: var(--muted);
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.cell-days.is-warning {
+  color: var(--orange-deep);
+  font-weight: 700;
+}
+
+.cell-days.is-critical {
+  color: var(--red);
+  font-weight: 700;
 }
 
 .cell-days.is-dead {

@@ -258,7 +258,7 @@ function buildWhere(query, includeDead = false) {
   if (q) {
     values.push(`%${q}%`);
     conditions.push(
-      `(product_name ILIKE $${values.length} OR sku ILIKE $${values.length} ` +
+      `(product_name ILIKE $${values.length} OR supplier_article ILIKE $${values.length} ` +
       `OR supplier_name ILIKE $${values.length} OR facility_name ILIKE $${values.length} ` +
       `OR return_request_number ILIKE $${values.length})`
     );
@@ -460,7 +460,8 @@ app.get('/api/items', async (req, res, next) => {
          facility_address,
          city,
          product_name,
-         sku,
+         supplier_article,
+         supplier_barcode,
          category_name,
          qty_counted,
          counted_at,
@@ -615,7 +616,7 @@ app.get('/api/cabinet/items', async (req, res, next) => {
     if (q) {
       values.push(`%${q}%`);
       conditions.push(
-        `(product_name ILIKE $${values.length} OR sku ILIKE $${values.length} ` +
+        `(product_name ILIKE $${values.length} OR supplier_article ILIKE $${values.length} ` +
         `OR supplier_name ILIKE $${values.length} OR supply_number ILIKE $${values.length} ` +
         `OR invoice_number ILIKE $${values.length} ` +
         `OR return_request_number ILIKE $${values.length})`
@@ -656,7 +657,8 @@ app.get('/api/cabinet/items', async (req, res, next) => {
            facility_address,
            city,
            product_name,
-           sku,
+           supplier_article,
+           supplier_barcode,
            category_name,
            qty_received,
            qty_sold,
@@ -669,6 +671,7 @@ app.get('/api/cabinet/items', async (req, res, next) => {
            days_without_sale,
            qty_counted,
            counted_at,
+           qty_buffer,
            return_method,
            status,
            status_updated_at,
@@ -690,7 +693,7 @@ app.get('/api/cabinet/items', async (req, res, next) => {
            movement_number,
            movement_task_status
          FROM (
-           SELECT d.*, bc.qty_counted, bc.counted_at,
+           SELECT d.*, bc.qty_counted, bc.counted_at, bc.qty_buffer,
                   COALESCE(s.return_method, 'store') AS return_method,
                   s.email AS supplier_email,
                   ra.agreement_date,

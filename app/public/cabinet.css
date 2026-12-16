@@ -146,6 +146,17 @@
   white-space: normal;
 }
 
+.cell-product {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.cell-article,
+.article-sep {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .cabinet-table input[type="checkbox"] {
   width: 16px;
   height: 16px;
@@ -167,103 +178,49 @@
   vertical-align: top;
 }
 
-.return-method {
-  display: inline;
-  color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
+/* «К возврату, план / факт» и «Сумма к возврату, план / факт». */
+.plan-fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.cell-approved {
+.plan-fact-value {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.plan-fact-sep {
+  color: var(--muted);
+}
+
+.cell-plan-fact .plan-fact-value:first-child {
+  font-weight: 700;
+}
+
+/* Колонка «Документы»: по одному номеру на строку. */
+.documents-cell {
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-line + .doc-line {
+  margin-top: 2px;
+}
+
+.doc-link {
   color: var(--green-700);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Подсказка у отклонённой позиции: причина и комментарий отказа. */
-.status-text[data-tooltip] {
-  cursor: help;
-  text-decoration: underline dotted rgba(179, 38, 30, 0.45);
-  text-underline-offset: 3px;
-}
-
-.remainder-input {
-  width: 80px;
-  height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  outline: none;
-  background: #fff;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
-}
-
-.remainder-input::-webkit-outer-spin-button,
-.remainder-input::-webkit-inner-spin-button {
-  margin: 0;
-  -webkit-appearance: none;
-}
-
-.remainder-input[type="number"] {
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-.remainder-input:focus {
-  border-color: var(--green-500);
-  box-shadow: 0 0 0 3px rgba(10, 154, 74, 0.12);
-}
-
-.remainder-input[readonly] {
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-weight: 600;
-  text-align: right;
-  cursor: default;
-}
-
-.remainder-input[readonly]:focus {
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.remainder-input.is-editable {
-  background: #fff;
-  color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(10, 154, 74, 0.12);
-}
-
-.remainder-input.is-saved {
-  border-color: #8fc59a;
-  background: #f7fcf4;
-}
-
-.remainder-input.is-required {
-  border-color: var(--orange);
-  box-shadow: 0 0 0 3px rgba(238, 132, 34, 0.14);
-}
-
-.remainder-input.is-error {
-  border-color: #c0392b;
-  box-shadow: 0 0 0 3px rgba(192, 57, 43, 0.12);
-}
-
-.remainder-input.is-saving {
-  opacity: 0.55;
-}
-
-.invoice-number {
   font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.doc-link:hover,
+.doc-link:focus-visible {
+  color: var(--green-600);
 }
 
 /* ------------------------------------------------------------------------- */

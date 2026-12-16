@@ -110,7 +110,7 @@
 
         <label class="field field-search">
           <span>Поиск</span>
-          <input id="filter-search" type="search" placeholder="Товар, SKU, поставка, № СФ, № заявки">
+          <input id="filter-search" type="search" placeholder="Товар, артикул, поставщик, № заявки">
         </label>
       </section>
 
@@ -126,21 +126,12 @@
           <table class="cabinet-table">
             <colgroup>
               <col style="width: 36px">
-              <col style="width: 112px">
-              <col style="width: 78px">
-              <col style="width: 88px">
-              <col style="width: 124px">
-              <col style="width: 80px">
-              <col style="width: 108px">
-              <col style="width: 100px">
-              <col style="width: 96px">
-              <col style="width: 92px">
-              <col style="width: 76px">
-              <col style="width: 88px">
-              <col style="width: 104px">
-              <col style="width: 92px">
-              <col style="width: 96px">
-              <col style="width: 96px">
+              <col style="width: 190px">
+              <col style="width: 300px">
+              <col style="width: 150px">
+              <col style="width: 170px">
+              <col style="width: 170px">
+              <col style="width: 170px">
             </colgroup>
             <thead>
               <tr>
@@ -148,24 +139,15 @@
                   <input type="checkbox" id="select-page" aria-label="Выбрать все позиции на странице">
                 </th>
                 <th>Поставщик</th>
-                <th>Поставка</th>
-                <th>СФ/Заказ</th>
-                <th>Товар</th>
-                <th class="num">К возврату,<br>шт.</th>
-                <th class="num">Согласовано<br>к возврату, шт.</th>
-                <th class="num">Закупочная<br>цена/ед., руб.</th>
-                <th class="num">Стоимость,<br>руб.</th>
-                <th>Последняя<br>продажа</th>
-                <th class="num">Без продаж,<br>дн.</th>
-                <th>Заявка<br>на возврат</th>
-                <th>Задание<br>на перемещение</th>
-                <th class="agreement-col">СОВ</th>
-                <th>Способ<br>возврата</th>
+                <th>Товар и&nbsp;артикул (SKU)</th>
+                <th class="num">К возврату,<br>план / факт</th>
+                <th class="num">Сумма к возврату,<br>план / факт</th>
                 <th>Статус</th>
+                <th>Документы</th>
               </tr>
             </thead>
             <tbody id="items-body">
-              <tr><td colspan="16" class="empty">Загрузка данных…</td></tr>
+              <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
             </tbody>
           </table>
         </div>
@@ -178,26 +160,6 @@
           </div>
         </div>
       </section>
-
-      <p class="footnote">
-        В список попадают только позиции мёртвого стока вашего магазина.
-        «К возврату, шт.» уточняется в карточке задания на перемещение:
-        откройте её по номеру в колонке «Задание на перемещение» и внесите
-        результаты подсчёта. «Согласовано к возврату, шт.» заполняется после
-        решения поставщика;
-        если он уменьшил количество, здесь будет утверждённое значение, а у
-        отклонённой позиции — 0. «Стоимость, руб.» считается как
-        «Согласовано к возврату, шт.» × «Закупочная цена/ед., руб.» после
-        решения поставщика; пока заявка на рассмотрении — как
-        «К возврату, шт.» × «Закупочная цена/ед., руб.». «Способ возврата»
-        определяется договором с поставщиком и не редактируется.
-        «Заявка на возврат» — номер заявки, в рамках которой рассматривается
-        позиция; поиск работает в том числе по её номеру.
-        «Задание на перемещение» — задание на перемещение в буферную зону:
-        нажмите на номер, чтобы открыть карточку, внести результаты и скачать
-        или отправить бланк. Позиции, уже включённые в задание, повторно
-        выбрать нельзя.
-      </p>
     </div>
   </main>
 
