@@ -34,6 +34,7 @@ const CANDIDATE_QUERY = `
     i.sku,
     i.supplier_article,
     i.product_name,
+    spx.barcode AS supplier_barcode,
     r.number AS request_number,
     r.supplier_id,
     r.facility_id,
@@ -65,6 +66,8 @@ const CANDIDATE_QUERY = `
   LEFT JOIN stock_batch b ON b.id = i.batch_id
   LEFT JOIN supply_item si ON si.id = b.supply_item_id
   LEFT JOIN supply sp ON sp.id = si.supply_id
+  LEFT JOIN supplier_product spx
+         ON spx.supplier_id = r.supplier_id AND spx.product_id = b.product_id
   WHERE i.decision = 'approved'
     AND i.agreement_id IS NULL
     AND bs.status IN ('supplier_approved', 'agreed_in_sov')

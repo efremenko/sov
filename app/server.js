@@ -79,6 +79,15 @@ const CABINET_EMPLOYEE = 'Иванов И.И.';
 const TASK_EXECUTOR = 'Сидоров С.С.';
 const SUPPLIER_EMPLOYEE = 'Петров П.П.';
 
+// Реквизиты возврата по договору. В модели нет отдельной сущности договора,
+// поэтому это фиксированные демонстрационные значения — так же, как ФИО.
+const RETURN_METHOD_LABEL = 'Самовывоз поставщиком';
+const RETURN_REASON_LABEL =
+  'Ротация ассортимента / Возврат неликвидного остатка ' +
+  '(надлежащего качества, в заводской упаковке)';
+const SUPPLY_CONTRACT_LABEL = 'Договор поставки № 142 от 12.01.2025';
+const RETURN_ITEM_UNIT = 'шт';
+
 // Имя сотрудника кабинета из тела запроса; при отсутствии — фиксированное.
 function cabinetEmployeeName(body) {
   const raw = body && typeof body.employee_name === 'string'
@@ -4034,6 +4043,27 @@ function supplierRequestStatusLabel(status) {
   return SUPPLIER_REQUEST_STATUS_LABELS[status] || SUPPLIER_REQUEST_STATUS_LABELS.pending;
 }
 
+// Крайний срок ответа поставщика — день, предшествующий дате автосогласования
+// (auto_approve_at). Отдаём как ISO-строку, форматирует клиент.
+function autoApproveDeadline(autoApproveAt) {
+  if (!autoApproveAt) return null;
+  const date = new Date(autoApproveAt);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setDate(date.getDate() - 1);
+  return date.toISOString();
+}
+
+// Реквизиты возврата в шапке заявки — общие для порталов поставщика и
+// кабинета сотрудника.
+function returnHeaderLabels() {
+  return {
+    return_method: RETURN_METHOD_LABEL,
+    return_reason: RETURN_REASON_LABEL,
+    contract: SUPPLY_CONTRACT_LABEL,
+    unit: RETURN_ITEM_UNIT,
+  };
+}
+
 // Строка-основание заявки: приходные документы (УПД/ТОРГ-12) по её позициям.
 // В модели это supply.invoice_number — счёт-фактура/заказ из поставки.
 const BASIS_DOCUMENT_LATERAL = `
@@ -4197,6 +4227,7 @@ app.get('/api/supplier/returns', async (req, res, next) => {
          r.created_at,
          r.status,
          r.decided_at,
+         r.auto_approve_at,
          r.supplier_id,
          r.shipping_method,
          r.total_sku,
@@ -4249,6 +4280,7 @@ app.get('/api/supplier/returns', async (req, res, next) => {
       items: itemsResult.rows.map((row) => ({
         ...row,
         status_label: supplierRequestStatusLabel(row.status),
+        deadline_at: autoApproveDeadline(row.auto_approve_at),
         agreement_pdf_url: agreementPdfUrl(row.agreement_id, {
           supplierId: row.supplier_id,
         }),
@@ -4325,6 +4357,7 @@ async function loadSupplierReturnDetail(id) {
        r.created_at,
        r.status,
        r.decided_at,
+       r.auto_approve_at,
        r.decided_by_name,
        r.decided_by_contact,
        r.supplier_id,
@@ -4349,7 +4382,13 @@ async function loadSupplierReturnDetail(id) {
        agr.agreement_number,
        agr.agreement_date,
        basis.invoice_numbers,
-       basis.basis_date
+       basis.basis_date,
+       (
+         SELECT max(i.employee_decided_at)
+         FROM supplier_return_request_item i
+         WHERE i.request_id = r.id
+           AND i.employee_decision = 'confirm_sov'
+       ) AS confirmed_sov_at
      FROM supplier_return_request r
      JOIN facility f ON f.id = r.facility_id
      JOIN facility sf ON sf.id = r.shipping_facility_id
@@ -4378,6 +4417,7 @@ async function loadSupplierReturnDetail(id) {
        i.batch_id,
        i.sku,
        i.supplier_article,
+       spx.barcode AS supplier_barcode,
        i.product_name,
        i.qty,
        COALESCE(i.qty_approved, i.qty) AS qty_effective,
@@ -4403,6 +4443,9 @@ async function loadSupplierReturnDetail(id) {
        s.number AS supply_number,
        s.received_at AS supply_date
      FROM supplier_return_request_item i
+     JOIN supplier_return_request sr ON sr.id = i.request_id
+     LEFT JOIN supplier_product spx
+            ON spx.supplier_id = sr.supplier_id AND spx.product_id = i.product_id
      LEFT JOIN return_reject_reason rr ON rr.code = i.reject_reason_code
      LEFT JOIN return_agreements a ON a.id = i.agreement_id
      LEFT JOIN stock_batch b ON b.id = i.batch_id
@@ -4424,22 +4467,33 @@ async function loadSupplierReturnDetail(id) {
   request.agreement_pdf_url = agreementPdfUrl(request.agreement_id, {
     supplierId: request.supplier_id,
   });
+  request.deadline_at = autoApproveDeadline(request.auto_approve_at);
+  Object.assign(request, returnHeaderLabels());
+  request.planned_amount = Number(request.total_amount) || 0;
 
   const items = itemsResult.rows.map((item) => ({
     ...item,
+    unit: RETURN_ITEM_UNIT,
     agreement_pdf_url: agreementPdfUrl(item.agreement_id, {
       supplierId: request.supplier_id,
     }),
   }));
 
+  const summary = summarizeSupplierReturnItems(items);
+  // Итоговая сумма заявки — по согласованным и ещё не рассмотренным позициям
+  // (отклонённые не в счёт).
+  request.final_amount =
+    summary.approved_amount + summary.pending_amount;
+
   return {
     request,
     items,
-    summary: summarizeSupplierReturnItems(items),
+    summary,
     reject_reasons: reasonsResult.rows,
     shipping_labels: SHIPPING_METHOD_LABELS,
     status_labels: SUPPLIER_REQUEST_STATUS_LABELS,
     decision_labels: SUPPLIER_DECISION_LABELS,
+    header_labels: returnHeaderLabels(),
   };
 }
 
@@ -4456,6 +4510,74 @@ app.get('/api/supplier/returns/:id', async (req, res, next) => {
     }
 
     res.json(data);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Раздел «Соглашение о возврате» портала поставщика: сформированные СОВ
+// поставщика плюс счётчик новых документов последнего успешного прогона крона.
+app.get('/api/supplier/agreements', async (req, res, next) => {
+  try {
+    const supplierId = parseId(req.query.supplier);
+    if (!supplierId) {
+      throw httpError(400, 'Не указан поставщик');
+    }
+
+    const [itemsResult, counterResult] = await Promise.all([
+      pool.query(
+        `SELECT
+           a.id,
+           a.number,
+           a.agreement_date,
+           a.supplier_id,
+           a.shipping_facility_id,
+           a.shipping_method,
+           a.total_sku,
+           a.total_qty,
+           a.total_net::float8 AS total_net,
+           a.run_id,
+           f.code AS shipping_code,
+           f.name AS shipping_name,
+           f.address AS shipping_address,
+           f.city AS shipping_city,
+           (
+             SELECT string_agg(DISTINCT r.number, ', ' ORDER BY r.number)
+             FROM supplier_return_request_item i
+             JOIN supplier_return_request r ON r.id = i.request_id
+             WHERE i.agreement_id = a.id
+           ) AS request_numbers
+         FROM return_agreements a
+         JOIN facility f ON f.id = a.shipping_facility_id
+         WHERE a.supplier_id = $1
+         ORDER BY a.agreement_date DESC, a.id DESC`,
+        [supplierId]
+      ),
+      pool.query(
+        `SELECT count(*)::int AS new_count
+         FROM return_agreements
+         WHERE supplier_id = $1
+           AND run_id = (
+             SELECT id
+             FROM agreement_runs
+             WHERE status = 'success'
+             ORDER BY finished_at DESC NULLS LAST
+             LIMIT 1
+           )`,
+        [supplierId]
+      ),
+    ]);
+
+    res.json({
+      items: itemsResult.rows.map((row) => ({
+        ...row,
+        method_label: SHIPPING_METHOD_LABELS[row.shipping_method]
+          || row.shipping_method,
+        pdf_url: agreementPdfUrl(row.id, { supplierId: row.supplier_id }),
+      })),
+      new_count: counterResult.rows[0].new_count,
+      shipping_labels: SHIPPING_METHOD_LABELS,
+    });
   } catch (error) {
     next(error);
   }

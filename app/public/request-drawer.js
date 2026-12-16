@@ -161,6 +161,31 @@
     return Number(item.qty_effective ?? item.qty_approved ?? item.qty) || 0;
   }
 
+  // Подзаголовок «подтверждено на возврат от …» — дата присвоения статуса
+  // «Согласовано в СОВ» (решение сотрудника о включении в СОВ).
+  function renderConfirmed(request) {
+    const node = q('request-drawer-confirmed');
+    if (!node) return;
+    if (request.confirmed_sov_at) {
+      node.hidden = false;
+      node.textContent =
+        `подтверждено на возврат от ${formatDate(request.confirmed_sov_at)}`;
+    } else {
+      node.hidden = true;
+      node.textContent = '';
+    }
+  }
+
+  // Итоговая сумма заявки: по факту (согласованные и ещё не рассмотренные
+  // позиции) и план — изначально запрошенное количество.
+  function formatAmountLine(request) {
+    const planned = Number(request.planned_amount) || 0;
+    const final = Number(
+      request.final_amount === undefined ? planned : request.final_amount
+    ) || 0;
+    return `${formatMoney(final)} (из ${formatMoney(planned)} по плану)`;
+  }
+
   function buildRow(item) {
     const row = document.createElement('tr');
     row.dataset.itemId = String(item.id);
@@ -179,12 +204,15 @@
       row.classList.add('is-below-threshold');
     }
 
-    const sku = document.createDocumentFragment();
-    sku.append(createEl('span', 'cell-sku', item.sku));
-    if (item.supplier_article) {
-      sku.append(createEl('span', 'cell-article', item.supplier_article));
-    }
+    // В интерфейсе — только артикул поставщика. Технический product.sku
+    // показываем лишь как запасной вариант, если артикула поставщика нет.
+    const sku = createEl(
+      'span',
+      'cell-sku',
+      item.supplier_article || item.sku || '—'
+    );
 
+    // Документ поставки/СФ — номер и дата двумя строками.
     const basis = document.createDocumentFragment();
     basis.append(
       createEl('span', 'basis-number',
@@ -224,22 +252,13 @@
       approvedCell = wrap;
     }
 
-    // Сумма к возврату. До решения — запрошенное количество × цену,
-    // после решения — согласованное количество × цену,
-    // у отклонённой позиции — 0.
-    const effectiveQty = rejected
-      ? 0
-      : Number(item.qty_effective ?? item.qty_approved ?? item.qty) || 0;
-    const amount = effectiveQty * (Number(item.unit_price) || 0);
-
     row.append(
       detailCell(sku),
       detailCell(createEl('span', 'cell-title', item.product_name)),
       detailCell(basis),
+      detailCell(formatPlainMoney(item.unit_price), 'num'),
       detailCell(formatNumber(item.qty), 'num qty-cell'),
       detailCell(approvedCell, 'num qty-cell cell-approved'),
-      detailCell(formatPlainMoney(item.unit_price), 'num'),
-      detailCell(formatPlainMoney(amount), 'num cell-amount'),
       detailCell(
         createEl(
           'span',
@@ -258,7 +277,7 @@
     row.className = 'decision-row';
 
     const td = document.createElement('td');
-    td.colSpan = 8;
+    td.colSpan = 7;
 
     const wrap = createEl('div', 'decision-readonly');
 
@@ -282,7 +301,7 @@
     if (!items.length) {
       const row = document.createElement('tr');
       const empty = detailCell('В заявке нет позиций', 'empty');
-      empty.colSpan = 8;
+      empty.colSpan = 7;
       row.append(empty);
       body.append(row);
       return;
@@ -319,8 +338,13 @@
       `${request.facility_code} · ${request.facility_address || request.facility_name}`;
     q('request-detail-shipping').textContent =
       `${request.shipping_code} · ${request.shipping_address || request.shipping_name}`;
+    q('request-detail-method').textContent = request.return_method || '—';
+    q('request-detail-amount').textContent = formatAmountLine(request);
+    q('request-detail-reason').textContent = request.return_reason || '—';
+    q('request-detail-basis').textContent = request.contract || '—';
 
     renderDecisionAuthor(request);
+    renderConfirmed(request);
     renderDeadlineNotice(request);
     renderRows(items);
 
@@ -341,7 +365,7 @@
     const body = q('request-detail-body');
     const row = document.createElement('tr');
     const cellNode = detailCell('Загрузка…', 'empty');
-    cellNode.colSpan = 8;
+    cellNode.colSpan = 7;
     row.append(cellNode);
     body.replaceChildren(row);
   }
@@ -359,6 +383,15 @@
     q('request-drawer-status').hidden = true;
     q('request-detail-store').textContent = '—';
     q('request-detail-shipping').textContent = '—';
+    q('request-detail-method').textContent = '—';
+    q('request-detail-amount').textContent = '—';
+    q('request-detail-reason').textContent = '—';
+    q('request-detail-basis').textContent = '—';
+    const confirmed = q('request-drawer-confirmed');
+    if (confirmed) {
+      confirmed.hidden = true;
+      confirmed.textContent = '';
+    }
     const decidedRow = q('request-detail-decided-row');
     if (decidedRow) decidedRow.hidden = true;
     const deadline = q('request-drawer-deadline');

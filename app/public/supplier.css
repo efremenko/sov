@@ -687,3 +687,143 @@
     padding-left: 12px;
   }
 }
+
+/* ------------------------------------------------------------------------- */
+/* Разделы портала: заявки и соглашение о возврате                           */
+/* ------------------------------------------------------------------------- */
+.portal-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.portal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 3px 10px;
+  margin-right: 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.portal-tab:hover {
+  color: var(--ink);
+}
+
+.portal-tab.is-active {
+  color: var(--green-700);
+  border-bottom-color: var(--green-600);
+}
+
+.tab-counter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--orange);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
+}
+
+/* № заявки — ссылка в столбце списка. */
+a.request-number {
+  cursor: pointer;
+  text-decoration: none;
+}
+
+a.request-number:hover,
+a.request-number:focus-visible {
+  color: var(--green-700);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  outline: none;
+}
+
+.deadline-date {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.deadline-cell {
+  white-space: normal;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Соглашения о возврате                                                     */
+/* ------------------------------------------------------------------------- */
+.agreements-table {
+  min-width: 1040px;
+}
+
+.agreement-number {
+  color: var(--ink);
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+
+.agreement-link {
+  color: var(--green-700);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.agreement-link:hover,
+.agreement-link:focus-visible {
+  color: var(--green-800);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Состав заявки: штрихкод и комментарий                                     */
+/* ------------------------------------------------------------------------- */
+.cell-barcode {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.comment-cell {
+  white-space: normal;
+}
+
+.comment-reason {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.comment-text {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+/* Текст о состоянии товара под спецификацией заявки. */
+.detail-note {
+  margin: 14px 0 0;
+  padding: 11px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: #f7faf4;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}

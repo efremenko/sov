@@ -38,6 +38,7 @@ function buildAgreementCalculation(items) {
       lineNo: Number(item.line_no),
       sku: item.sku,
       article: item.supplier_article || '',
+      barcode: item.supplier_barcode || item.barcode || '',
       productName: item.product_name,
       invoiceNumber: item.invoice_number || '',
       supplyNumber: item.supply_number || '',

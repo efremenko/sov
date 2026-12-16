@@ -203,6 +203,7 @@
           <span id="request-drawer-status" class="request-status" hidden>—</span>
         </div>
         <p id="request-drawer-created">—</p>
+        <p class="request-confirmed" id="request-drawer-confirmed" hidden></p>
       </div>
       <button type="button" id="request-drawer-close" class="modal-close" aria-label="Закрыть">×</button>
     </header>
@@ -217,6 +218,22 @@
           <dt>Точка отгрузки</dt>
           <dd id="request-detail-shipping">—</dd>
         </div>
+        <div>
+          <dt>Способ возврата</dt>
+          <dd id="request-detail-method">—</dd>
+        </div>
+        <div>
+          <dt>Итоговая сумма заявки</dt>
+          <dd id="request-detail-amount">—</dd>
+        </div>
+        <div>
+          <dt>Причина возврата</dt>
+          <dd id="request-detail-reason">—</dd>
+        </div>
+        <div>
+          <dt>Основание</dt>
+          <dd id="request-detail-basis">—</dd>
+        </div>
         <div id="request-detail-decided-row" hidden>
           <dt>Решение поставщика</dt>
           <dd id="request-detail-decided">—</dd>
@@ -228,29 +245,27 @@
       <div class="table-wrap detail-wrap">
         <table class="detail-table detail-table-decisions">
           <colgroup>
+            <col style="width: 118px">
+            <col style="width: 150px">
+            <col style="width: 116px">
             <col style="width: 104px">
-            <col style="width: 130px">
-            <col style="width: 106px">
-            <col style="width: 92px">
-            <col style="width: 124px">
-            <col style="width: 84px">
-            <col style="width: 88px">
             <col style="width: 104px">
+            <col style="width: 104px">
+            <col style="width: 110px">
           </colgroup>
           <thead>
             <tr>
-              <th>Артикул поставщика /<br>SKU</th>
+              <th>Артикул поставщика</th>
               <th>Товар</th>
-              <th>СФ/Заказ</th>
+              <th>Документ поставки/СФ</th>
+              <th class="num">Закупочная<br>цена/ед., руб.</th>
               <th class="num">Запрошено<br>к возврату, шт.</th>
               <th class="num">Согласовано<br>к возврату, шт.</th>
-              <th class="num">Закупочная<br>цена/ед., руб.</th>
-              <th class="num">Сумма к возврату,<br>руб.</th>
               <th>Статус</th>
             </tr>
           </thead>
           <tbody id="request-detail-body">
-            <tr><td colspan="8" class="empty">Загрузка…</td></tr>
+            <tr><td colspan="7" class="empty">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>

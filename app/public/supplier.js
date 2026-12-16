@@ -29,20 +29,6 @@ const DECISION_LABELS = {
   rejected: 'Отклонено',
 };
 
-// Статус позиции в карточке заявки. В отличие от «решения», у позиции есть
-// состояние «ожидает решения», пока поставщик не отправил решение по заявке.
-const ITEM_STATUS_LABELS = {
-  pending: 'Ожидает решения',
-  approved: 'Согласовано',
-  rejected: 'Отклонено',
-};
-
-const ITEM_STATUS_CLASS = {
-  pending: 'is-pending',
-  approved: 'is-approved',
-  rejected: 'is-rejected',
-};
-
 const state = {
   shippingPoint: '',
   shippingFacility: '',
@@ -51,6 +37,9 @@ const state = {
   supplierName: '',
   employee: '',
   suppliers: [],
+  section: 'requests',
+  agreements: [],
+  agreementNewCount: 0,
   q: '',
   limit: 50,
   offset: 0,
@@ -160,37 +149,6 @@ function requestStatusBadge(status) {
     `request-status ${REQUEST_STATUS_CLASS[status] || REQUEST_STATUS_CLASS.pending}`,
     requestStatusLabel(status)
   );
-}
-
-function decisionLabel(decision) {
-  return state.decisionLabels[decision] || DECISION_LABELS[decision] || decision || '—';
-}
-
-function itemStatusKey(item) {
-  return item.decision === 'approved' || item.decision === 'rejected'
-    ? item.decision
-    : 'pending';
-}
-
-function itemStatusBadge(item) {
-  const key = itemStatusKey(item);
-  const badge = createEl(
-    'span',
-    `item-status ${ITEM_STATUS_CLASS[key]}`,
-    ITEM_STATUS_LABELS[key]
-  );
-
-  if (key === 'approved' && item.agreement_eligible === false) {
-    const hint = 'Согласовано ниже 70% — СОВ не формируется';
-    badge.dataset.tooltip = hint;
-    badge.tabIndex = 0;
-    badge.setAttribute(
-      'aria-label',
-      `${ITEM_STATUS_LABELS[key]}. ${hint}`
-    );
-  }
-
-  return badge;
 }
 
 function reasonByCode(code) {
@@ -423,8 +381,10 @@ async function enterPortal(supplier) {
   $('filter-facility').value = '';
   $('filter-status').value = '';
   $('filter-search').value = '';
+  setSection('requests');
 
   await refresh({ resetOffset: true });
+  loadAgreements();
 }
 
 function showLogin() {
@@ -495,7 +455,7 @@ function renderRows(data) {
   if (!state.items.length) {
     const row = document.createElement('tr');
     const empty = cell('По выбранным фильтрам заявок не найдено', 'empty');
-    empty.colSpan = 6;
+    empty.colSpan = 8;
     row.append(empty);
     body.append(row);
   } else {
@@ -504,10 +464,24 @@ function renderRows(data) {
       row.dataset.requestId = String(item.id);
       if (state.activeId === String(item.id)) row.classList.add('is-active');
 
-      // № заявки и дата создания
+      // № заявки оформлен ссылкой; дата создания — подписью под номером.
       const number = document.createDocumentFragment();
-      number.append(createEl('span', 'request-number', item.number));
+      const link = createEl('a', 'request-number', item.number);
+      link.href = '#';
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openRequest(item.id);
+      });
+      number.append(link);
       number.append(createEl('span', 'request-date', formatDate(item.created_at)));
+
+      // Крайний срок ответа — день, предшествующий автосогласованию.
+      const deadline = createEl(
+        'span',
+        item.deadline_at ? 'deadline-date' : 'muted',
+        item.deadline_at ? formatDate(item.deadline_at) : '—'
+      );
 
       // Документ (СОВ) — отдельным столбцом.
       const agreement = document.createDocumentFragment();
@@ -561,6 +535,7 @@ function renderRows(data) {
         cell(shipping),
         cell(volume, 'num'),
         cell(formatPlainMoney(amount), 'num cell-amount'),
+        cell(deadline, 'num deadline-cell'),
         cell(agreement, 'agreement-col'),
         cell(requestStatusBadge(item.status))
       );
@@ -598,6 +573,114 @@ async function refresh(options = {}) {
   } finally {
     setLoading(false);
   }
+}
+
+function pluralizeAgreements(value) {
+  const count = Math.abs(Number(value) || 0);
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${formatNumber(count)} соглашение`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${formatNumber(count)} соглашения`;
+  }
+  return `${formatNumber(count)} соглашений`;
+}
+
+// Раздел «Соглашение о возврате»: итоговые документы поставщика и счётчик
+// новых СОВ, сформированных последним успешным прогоном крона.
+function renderAgreements(data) {
+  state.agreements = Array.isArray(data.items) ? data.items : [];
+  state.agreementNewCount = Number(data.new_count) || 0;
+
+  const body = $('agreements-body');
+  body.replaceChildren();
+
+  if (!state.agreements.length) {
+    const row = document.createElement('tr');
+    const empty = cell('Соглашения о возврате пока не сформированы', 'empty');
+    empty.colSpan = 7;
+    row.append(empty);
+    body.append(row);
+  } else {
+    state.agreements.forEach((item) => {
+      const row = document.createElement('tr');
+
+      const shipping = document.createDocumentFragment();
+      shipping.append(
+        createEl('span', 'cell-title', item.shipping_address || item.shipping_name)
+      );
+      shipping.append(createEl('span', 'cell-sub', item.shipping_code));
+
+      const volume = document.createDocumentFragment();
+      volume.append(createEl('span', 'volume', `${formatNumber(item.total_sku)} SKU`));
+      volume.append(
+        createEl('span', 'volume-sub', `${formatNumber(item.total_qty)} шт.`)
+      );
+
+      const documentCell = document.createDocumentFragment();
+      if (item.pdf_url) {
+        const link = createEl('a', 'agreement-link', 'Открыть PDF');
+        link.href = item.pdf_url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        documentCell.append(link);
+      } else {
+        documentCell.append(document.createTextNode('—'));
+      }
+
+      row.append(
+        cell(createEl('span', 'agreement-number', item.number)),
+        cell(formatDate(item.agreement_date)),
+        cell(shipping),
+        cell(item.request_numbers || '—'),
+        cell(volume, 'num'),
+        cell(formatPlainMoney(item.total_net), 'num cell-amount'),
+        cell(documentCell)
+      );
+      body.append(row);
+    });
+  }
+
+  const counterBadge = $('agreement-counter');
+  if (counterBadge) {
+    counterBadge.hidden = state.agreementNewCount <= 0;
+    counterBadge.textContent = String(state.agreementNewCount);
+  }
+
+  const sectionCounter = $('agreements-counter');
+  if (sectionCounter) {
+    sectionCounter.hidden = state.agreementNewCount <= 0;
+    sectionCounter.textContent = `${state.agreementNewCount} новых`;
+  }
+
+  $('agreements-count').textContent = pluralizeAgreements(state.agreements.length);
+}
+
+async function loadAgreements() {
+  if (!state.supplierId) return;
+  try {
+    const data = await fetchJson(
+      `/api/supplier/agreements?supplier=${encodeURIComponent(state.supplierId)}`
+    );
+    renderAgreements(data);
+  } catch (error) {
+    showError(error.message || 'Не удалось загрузить соглашения о возврате');
+  }
+}
+
+function setSection(section) {
+  state.section = section === 'agreements' ? 'agreements' : 'requests';
+
+  document.querySelectorAll('.portal-tab').forEach((tab) => {
+    const active = tab.dataset.section === state.section;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  $('requests-section').hidden = state.section !== 'requests';
+  $('agreements-section').hidden = state.section !== 'agreements';
+
+  if (state.section === 'agreements') loadAgreements();
 }
 
 function markActiveRow(id) {
@@ -788,32 +871,6 @@ function buildReasonRow(item) {
   td.append(wrap);
   row.append(td);
 
-  return row;
-}
-
-// Строка под отклонённой позицией: причина отказа и комментарий.
-// Вызывается только для позиций с решением «отклонено».
-function buildReadOnlyDecisionRow(item) {
-  const row = document.createElement('tr');
-  row.className = 'decision-row';
-
-  const td = document.createElement('td');
-  td.colSpan = 9;
-
-  const wrap = createEl('div', 'decision-readonly');
-
-  const reason = item.reject_reason_name
-    || (reasonByCode(item.reject_reason_code) || {}).name
-    || 'Причина не указана';
-  wrap.append(createEl('span', 'decision-reason', `Причина: ${reason}`));
-  if (item.reject_comment) {
-    wrap.append(
-      createEl('span', 'decision-comment', `Комментарий: ${item.reject_comment}`)
-    );
-  }
-
-  td.append(wrap);
-  row.append(td);
   return row;
 }
 
@@ -1091,32 +1148,6 @@ function createQtyCell(item, pending) {
       if (!edit.disabled) startQtyEdit(item);
     });
     wrap.append(edit);
-
-    if (!isZeroQty(item) && item.qty_change_comment) {
-      const note = createEl(
-        'span',
-        'qty-note qty-note-comment',
-        `Причина: ${item.qty_change_comment}`
-      );
-      note.dataset.tooltip = `Причина: ${item.qty_change_comment}`;
-      note.tabIndex = 0;
-      wrap.append(note);
-    }
-  } else if (
-    item.decision === 'approved'
-    && qtyWasChanged(item)
-    && item.qty_change_comment
-  ) {
-    // В режиме просмотра причину изменения количества показываем
-    // под согласованным количеством, а не отдельной строкой.
-    const note = createEl(
-      'span',
-      'qty-note qty-note-comment',
-      `Причина: ${item.qty_change_comment}`
-    );
-    note.dataset.tooltip = `Причина: ${item.qty_change_comment}`;
-    note.tabIndex = 0;
-    wrap.append(note);
   }
 
   return wrap;
@@ -1176,11 +1207,19 @@ function renderDetailRows() {
     // В режиме просмотра иконку статуса не дублируем: решение видно
     // в столбце «Статус».
 
-    const sku = document.createDocumentFragment();
-    sku.append(createEl('span', 'cell-sku', item.sku));
-    if (item.supplier_article) {
-      sku.append(createEl('span', 'cell-article', item.supplier_article));
-    }
+    // В интерфейсе — только артикул поставщика. Технический product.sku
+    // показываем лишь как запасной вариант, если артикула поставщика нет.
+    const article = createEl(
+      'span',
+      'cell-sku',
+      item.supplier_article || item.sku || '—'
+    );
+
+    const barcode = createEl(
+      'span',
+      'cell-barcode',
+      item.supplier_barcode || '—'
+    );
 
     // Документ-основание у каждой партии свой (приходная поставка).
     const basis = document.createDocumentFragment();
@@ -1208,21 +1247,14 @@ function renderDetailRows() {
 
     row.append(
       checkCell,
-      detailCell(sku),
+      detailCell(article),
+      detailCell(barcode),
       detailCell(createEl('span', 'cell-title', item.product_name)),
       detailCell(basis),
+      detailCell(formatPlainMoney(item.unit_price), 'num'),
       detailCell(formatNumber(item.qty), 'num qty-cell'),
       detailCell(createQtyCell(item, pending), 'num qty-cell cell-approved'),
-      detailCell(formatPlainMoney(item.unit_price), 'num'),
-      detailCell(
-        formatPlainMoney(
-          manuallyRejected || rejectedReadOnly
-            ? 0
-            : effectiveReturnAmount(item)
-        ),
-        'num cell-amount'
-      ),
-      detailCell(itemStatusBadge(item), 'status-cell')
+      detailCell(buildCommentCell(item, pending), 'comment-cell')
     );
 
     body.append(row);
@@ -1232,10 +1264,39 @@ function renderDetailRows() {
       if (state.qtyCommentItemId === String(item.id)) {
         body.append(buildQtyCommentRow(item));
       }
-    } else if (rejectedReadOnly) {
-      body.append(buildReadOnlyDecisionRow(item));
     }
   });
+}
+
+// Комментарий к позиции: причина отказа с текстом либо причина изменения
+// количества. В режиме согласования причина отказа вводится в форме под
+// строкой, поэтому здесь показываем только уже сохранённые значения.
+function buildCommentCell(item, pending) {
+  const wrap = document.createDocumentFragment();
+  const rejected = item.decision === 'rejected';
+
+  if (rejected) {
+    const reason = item.reject_reason_name
+      || (reasonByCode(item.reject_reason_code) || {}).name
+      || 'Причина не указана';
+    wrap.append(createEl('span', 'comment-reason', reason));
+    if (item.reject_comment) {
+      wrap.append(createEl('span', 'comment-text', item.reject_comment));
+    }
+    return wrap;
+  }
+
+  if (
+    (!pending && item.decision === 'approved' && qtyWasChanged(item)
+      && item.qty_change_comment)
+    || (pending && !isZeroQty(item) && item.qty_change_comment)
+  ) {
+    wrap.append(createEl('span', 'comment-text', item.qty_change_comment));
+    return wrap;
+  }
+
+  wrap.append(createEl('span', 'muted', '—'));
+  return wrap;
 }
 
 function syncDecisionUi() {
@@ -1424,6 +1485,22 @@ function renderDetail(data) {
   shippingNode.textContent =
     `${request.shipping_code} · ${request.shipping_address || request.shipping_name}`;
 
+  // Реквизиты возврата в шапке: способ, итоговая сумма (план/факт), причина
+  // и основание — общие с кабинетом сотрудника.
+  $('detail-method').textContent = request.return_method || '—';
+  $('detail-amount').textContent = formatRequestAmountLine(request);
+  $('detail-reason').textContent = request.return_reason || '—';
+  $('detail-contract').textContent = request.contract || '—';
+
+  // Автосогласование: дата наступления (создание + 3 календарных дня),
+  // «включительно» — позиции, не получившие решение, согласуются автоматически.
+  const autoApprove = $('detail-autoapprove');
+  if (autoApprove) {
+    autoApprove.textContent = request.auto_approve_at
+      ? `после ${formatDate(request.auto_approve_at)} (включительно)`
+      : '—';
+  }
+
   renderDetailRows();
   fillAgreementBadge(
     $('drawer-agreement'),
@@ -1432,6 +1509,16 @@ function renderDetail(data) {
     request.agreement_date
   );
   syncDecisionUi();
+}
+
+// Итоговая сумма заявки: факт (согласованные и ещё не рассмотренные позиции)
+// и план — изначально запрошенное количество.
+function formatRequestAmountLine(request) {
+  const planned = Number(request.planned_amount) || 0;
+  const final = Number(
+    request.final_amount === undefined ? planned : request.final_amount
+  ) || 0;
+  return `${formatPlainMoney(final)} (из ${formatPlainMoney(planned)} по плану)`;
 }
 
 async function openRequest(id) {
@@ -1457,6 +1544,12 @@ async function openRequest(id) {
   $('drawer-status').hidden = true;
   $('detail-store').textContent = '—';
   $('detail-shipping').textContent = '—';
+  $('detail-method').textContent = '—';
+  $('detail-amount').textContent = '—';
+  $('detail-reason').textContent = '—';
+  $('detail-contract').textContent = '—';
+  const autoApproveNode = $('detail-autoapprove');
+  if (autoApproveNode) autoApproveNode.textContent = '—';
   $('drawer-footer').hidden = true;
   $('drawer-agreement').hidden = true;
   $('detail-body').replaceChildren(
@@ -1653,6 +1746,10 @@ function bindEvents() {
   });
 
   $('change-supplier').addEventListener('click', showLogin);
+
+  document.querySelectorAll('.portal-tab').forEach((tab) => {
+    tab.addEventListener('click', () => setSection(tab.dataset.section));
+  });
 
   $('filter-shipping').addEventListener('change', () => {
     state.shippingPoint = $('filter-shipping').value;

@@ -85,12 +85,14 @@ function buildAgreementPdf(data) {
     // Раскладка спецификации (таблица товаров)
     // -----------------------------------------------------------------------
     const columns = [
-      { key: 'index', label: '№', width: 26, align: 'center' },
-      { key: 'product', label: 'Товар / артикул', width: 300 },
-      { key: 'basis', label: 'СФ/Заказ', width: 110 },
-      { key: 'qty', label: 'Кол-во, шт.', width: 60, align: 'right' },
-      { key: 'price', label: 'Цена, руб.', width: 100, align: 'right' },
-      { key: 'net', label: 'Сумма, руб.', width: 100, align: 'right' },
+      { key: 'index', label: '№', width: 30, align: 'center' },
+      { key: 'article', label: 'Артикул поставщика', width: 100 },
+      { key: 'barcode', label: 'Штрихкод (EAN-13)', width: 100 },
+      { key: 'product', label: 'Наименование товара', width: 195 },
+      { key: 'basis', label: 'Документ поставки (УПД/СФ и дата)', width: 122 },
+      { key: 'unit', label: 'Ед. изм', width: 42, align: 'center' },
+      { key: 'qty', label: 'Кол-во к возврату', width: 60, align: 'right' },
+      { key: 'net', label: 'Сумма к возврату, руб.', width: 96, align: 'right' },
     ];
     const tableWidth = columns.reduce((acc, column) => acc + column.width, 0);
     const startX = left + Math.max(0, (contentWidth - tableWidth) / 2);
@@ -260,7 +262,7 @@ function buildAgreementPdf(data) {
     };
 
     const rowHeight = (line) => {
-      const productWidth = columns[1].width - 6;
+      const productWidth = columns[3].width - 6;
       const nameHeight = doc
         .font('Sans')
         .fontSize(7.6)
@@ -287,48 +289,70 @@ function buildAgreementPdf(data) {
           .stroke();
       }
 
+      const middle = rowY + height / 2;
+
       doc.font('Sans').fontSize(7.2).fillColor(ink);
-      doc.text(`${index}`, columnX.index + 3, rowY + 5, {
+      doc.text(`${index}`, columnX.index + 3, middle - 4, {
         width: columns[0].width - 6,
         align: 'center',
         lineBreak: false,
       });
 
-      doc.font('Sans').fontSize(7.6).fillColor(ink);
-      doc.text(line.productName, columnX.product + 3, rowY + 4, {
-        width: columns[1].width - 6,
-        lineGap: -0.5,
-      });
-      const article = [line.article, line.sku].filter(Boolean).join(' · ');
-      doc.font('Sans').fontSize(6.4).fillColor('#5d6f63');
-      doc.text(article, columnX.product + 3, rowY + height - 10, {
+      // Артикул поставщика. Внутренний SKU в печатную форму не выводим.
+      doc.font('Sans-Bold').fontSize(7.2).fillColor(ink);
+      doc.text(line.article || line.sku || '—', columnX.article + 3, middle - 4, {
         width: columns[1].width - 6,
         lineBreak: false,
         ellipsis: true,
       });
 
-      doc.font('Sans-Bold').fontSize(7.2).fillColor(ink);
-      doc.text(contentText(line.invoiceNumber || line.supplyNumber), columnX.basis + 3, rowY + 4, {
+      doc.font('Sans').fontSize(7.2).fillColor('#5d6f63');
+      doc.text(line.barcode || '—', columnX.barcode + 3, middle - 4, {
         width: columns[2].width - 6,
         lineBreak: false,
         ellipsis: true,
       });
-      doc.font('Sans').fontSize(6.4).fillColor('#5d6f63');
-      doc.text(line.requestNumber || '', columnX.basis + 3, rowY + 14, {
-        width: columns[2].width - 6,
+
+      doc.font('Sans').fontSize(7.6).fillColor(ink);
+      doc.text(line.productName, columnX.product + 3, rowY + 4, {
+        width: columns[3].width - 6,
+        lineGap: -0.5,
+      });
+
+      // Документ поставки: номер УПД/СФ и дата — двумя строками.
+      doc.font('Sans-Bold').fontSize(7.2).fillColor(ink);
+      doc.text(contentText(line.invoiceNumber || line.supplyNumber), columnX.basis + 3, rowY + 4, {
+        width: columns[4].width - 6,
         lineBreak: false,
         ellipsis: true,
+      });
+      doc.font('Sans').fontSize(6.4).fillColor('#5d6f63');
+      doc.text(
+        line.supplyDate ? `от ${formatShortDate(line.supplyDate)}` : '',
+        columnX.basis + 3,
+        rowY + 14,
+        {
+          width: columns[4].width - 6,
+          lineBreak: false,
+          ellipsis: true,
+        }
+      );
+
+      doc.font('Sans').fontSize(7.2).fillColor(ink);
+      doc.text('шт', columnX.unit + 3, middle - 4, {
+        width: columns[5].width - 6,
+        align: 'center',
+        lineBreak: false,
       });
 
       const numeric = [
         ['qty', String(line.qty)],
-        ['price', formatMoney(line.unitPrice)],
         ['net', formatMoney(line.net)],
       ];
       for (const [key, value] of numeric) {
         const column = columns.find((item) => item.key === key);
         doc.font('Sans').fontSize(7.4).fillColor(ink);
-        doc.text(value, columnX[key] + 3, rowY + 6, {
+        doc.text(value, columnX[key] + 3, middle - 4, {
           width: column.width - 6,
           align: 'right',
           lineBreak: false,
@@ -349,12 +373,12 @@ function buildAgreementPdf(data) {
         { width: columnX.qty - startX - 8, lineBreak: false }
       );
       doc.text(String(store.totalQty), columnX.qty + 3, y + 6, {
-        width: columns[3].width - 6,
+        width: columns.find((c) => c.key === 'qty').width - 6,
         align: 'right',
         lineBreak: false,
       });
       doc.text(formatMoney(store.totalNet), columnX.net + 3, y + 6, {
-        width: columns[5].width - 6,
+        width: columns.find((c) => c.key === 'net').width - 6,
         align: 'right',
         lineBreak: false,
       });

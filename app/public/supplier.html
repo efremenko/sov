@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Заявки на возврат товаров — портал поставщика «Сделай сам»">
-  <title>СОВ · Заявки на возврат товаров</title>
+  <meta name="description" content="Заявки на возврат товаров и соглашения о возврате — портал поставщика «Сделай сам»">
+  <title>СОВ · Портал поставщика</title>
   <link rel="icon" type="image/png" href="assets/logo.png">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="supplier.css">
@@ -39,7 +39,7 @@
         <h2>Вход в портал поставщика</h2>
         <p>
           Выберите свою организацию. В портале будут показаны только заявки
-          на возврат, адресованные вашему поставщику.
+          на возврат и соглашения о возврате, адресованные вашему поставщику.
         </p>
       </div>
       <form id="login-form" class="login-form">
@@ -64,97 +64,163 @@
         <button type="button" id="change-supplier" class="btn btn-ghost btn-small">Сменить поставщика</button>
       </section>
 
-      <section class="intro">
-        <div>
-          <h2>Заявки на согласование возврата</h2>
-          <p>
-            Товар снят с остатков магазина, остатки подтверждены. Выберите заявку,
-            чтобы увидеть состав и точку отгрузки. Фильтр по конкретной точке
-            покажет все возвраты, которые можно забрать одним выездом.
-          </p>
-        </div>
-      </section>
+      <nav class="portal-tabs" aria-label="Разделы портала поставщика">
+        <button type="button" class="portal-tab is-active" data-section="requests"
+                aria-selected="true">Заявки на возврат</button>
+        <button type="button" class="portal-tab" data-section="agreements"
+                aria-selected="false">
+          Соглашение о возврате
+          <span id="agreement-counter" class="tab-counter" hidden>0</span>
+        </button>
+      </nav>
 
-      <section class="filters card supplier-filters" aria-label="Фильтры">
-        <label class="field">
-          <span>Тип точки отгрузки</span>
-          <select id="filter-shipping">
-            <option value="">Все типы (Магазин / РЦ / СЦ)</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Конкретная точка</span>
-          <select id="filter-facility">
-            <option value="">Все точки</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Статус заявки</span>
-          <select id="filter-status">
-            <option value="">Все статусы</option>
-          </select>
-        </label>
-
-        <label class="field field-search">
-          <span>Поиск</span>
-          <input id="filter-search" type="search"
-                 placeholder="№ заявки, магазин или СФ/заказ">
-        </label>
-      </section>
-
-      <section class="card table-card" aria-label="Заявки на возврат">
-        <div class="card-head table-head">
+      <section id="requests-section" class="portal-section">
+        <section class="intro">
           <div>
-            <h3>Заявки</h3>
-            <p id="table-hint">Нажмите на строку, чтобы открыть состав заявки</p>
+            <h2>Заявки на согласование возврата</h2>
+            <p>
+              Товар снят с остатков магазина, остатки подтверждены. Выберите заявку,
+              чтобы увидеть состав и точку отгрузки. Фильтр по конкретной точке
+              покажет все возвраты, которые можно забрать одним выездом.
+            </p>
           </div>
-          <span id="table-count" class="count-badge">—</span>
-        </div>
+        </section>
 
-        <div class="table-wrap">
-          <table class="returns-table">
-            <colgroup>
-              <col style="width: 150px">
-              <col style="width: 200px">
-              <col style="width: 240px">
-              <col style="width: 130px">
-              <col style="width: 140px">
-              <col style="width: 100px">
-              <col style="width: 160px">
-            </colgroup>
-            <thead>
-              <tr>
-                <th>№ заявки<br>и дата создания</th>
-                <th>Магазин<br>инициатор</th>
-                <th>Точка отгрузки</th>
-                <th class="num">Объём<br>SKU / шт.</th>
-                <th class="num">Сумма,<br>руб.</th>
-                <th class="agreement-col">СОВ</th>
-                <th>Статус</th>
-              </tr>
-            </thead>
-            <tbody id="returns-body">
-              <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <section class="filters card supplier-filters" aria-label="Фильтры">
+          <label class="field">
+            <span>Тип точки отгрузки</span>
+            <select id="filter-shipping">
+              <option value="">Все типы (Магазин / РЦ / СЦ)</option>
+            </select>
+          </label>
 
-        <div class="table-footer">
-          <span id="showing">—</span>
-          <div class="pager">
-            <button type="button" id="prev-page" class="btn btn-small" disabled>Назад</button>
-            <button type="button" id="next-page" class="btn btn-small" disabled>Вперёд</button>
+          <label class="field">
+            <span>Конкретная точка</span>
+            <select id="filter-facility">
+              <option value="">Все точки</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Статус заявки</span>
+            <select id="filter-status">
+              <option value="">Все статусы</option>
+            </select>
+          </label>
+
+          <label class="field field-search">
+            <span>Поиск</span>
+            <input id="filter-search" type="search"
+                   placeholder="№ заявки, магазин или СФ/заказ">
+          </label>
+        </section>
+
+        <section class="card table-card" aria-label="Заявки на возврат">
+          <div class="card-head table-head">
+            <div>
+              <h3>Заявки</h3>
+              <p id="table-hint">Нажмите на строку, чтобы открыть состав заявки</p>
+            </div>
+            <span id="table-count" class="count-badge">—</span>
           </div>
-        </div>
+
+          <div class="table-wrap">
+            <table class="returns-table">
+              <colgroup>
+                <col style="width: 150px">
+                <col style="width: 190px">
+                <col style="width: 220px">
+                <col style="width: 120px">
+                <col style="width: 130px">
+                <col style="width: 150px">
+                <col style="width: 100px">
+                <col style="width: 150px">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>№ заявки<br>и дата создания</th>
+                  <th>Магазин<br>инициатор</th>
+                  <th>Точка отгрузки</th>
+                  <th class="num">Объём<br>SKU / шт.</th>
+                  <th class="num">Сумма,<br>руб.</th>
+                  <th class="num">Крайний срок<br>ответа</th>
+                  <th class="agreement-col">СОВ</th>
+                  <th>Статус</th>
+                </tr>
+              </thead>
+              <tbody id="returns-body">
+                <tr><td colspan="8" class="empty">Загрузка данных…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-footer">
+            <span id="showing">—</span>
+            <div class="pager">
+              <button type="button" id="prev-page" class="btn btn-small" disabled>Назад</button>
+              <button type="button" id="next-page" class="btn btn-small" disabled>Вперёд</button>
+            </div>
+          </div>
+        </section>
+
+        <p class="footnote">
+          В заявку попадают только нераспроданные товары в упаковке, готовые к отгрузке.
+          Количество указано фактическое. Сумма приведена без НДС. Цена за единицу —
+          закупочная по партии; если цена менялась, товар разбит на отдельные строки.
+        </p>
       </section>
 
-      <p class="footnote">
-        В заявку попадают только нераспроданные товары в упаковке, готовые к отгрузке.
-        Количество указано фактическое. Сумма приведена без НДС. Цена за единицу —
-        закупочная по партии; если цена менялась, товар разбит на отдельные строки.
-      </p>
+      <section id="agreements-section" class="portal-section" hidden>
+        <section class="intro">
+          <div>
+            <h2>Соглашение о возврате</h2>
+            <p>
+              Итоговые документы формируются автоматически раз в неделю по
+              подтверждённым позициям. Документ открывается в новой вкладке
+              браузера. Счётчик показывает новые соглашения последнего запуска.
+            </p>
+          </div>
+          <span id="agreements-counter" class="count-badge" hidden>0 новых</span>
+        </section>
+
+        <section class="card table-card" aria-label="Соглашения о возврате">
+          <div class="card-head table-head">
+            <div>
+              <h3>Соглашения</h3>
+              <p>Юридические документы по подтверждённым позициям</p>
+            </div>
+            <span id="agreements-count" class="count-badge">—</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="returns-table agreements-table">
+              <colgroup>
+                <col style="width: 130px">
+                <col style="width: 130px">
+                <col style="width: 220px">
+                <col style="width: 200px">
+                <col style="width: 130px">
+                <col style="width: 130px">
+                <col style="width: 120px">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>№ СОВ</th>
+                  <th>Дата<br>формирования</th>
+                  <th>Точка отгрузки<br>(РЦ или Магазин)</th>
+                  <th>Связанные<br>заявки</th>
+                  <th class="num">Объём<br>SKU / шт.</th>
+                  <th class="num">Итоговая<br>сумма, ₽</th>
+                  <th>Документ</th>
+                </tr>
+              </thead>
+              <tbody id="agreements-body">
+                <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
     </div>
   </main>
 
@@ -184,20 +250,40 @@
           <dt>Точка отгрузки</dt>
           <dd id="detail-shipping">—</dd>
         </div>
+        <div>
+          <dt>Способ возврата</dt>
+          <dd id="detail-method">—</dd>
+        </div>
+        <div>
+          <dt>Итоговая сумма заявки</dt>
+          <dd id="detail-amount">—</dd>
+        </div>
+        <div>
+          <dt>Причина возврата</dt>
+          <dd id="detail-reason">—</dd>
+        </div>
+        <div>
+          <dt>Основание</dt>
+          <dd id="detail-contract">—</dd>
+        </div>
+        <div id="detail-autoapprove-row">
+          <dt>Автосогласование</dt>
+          <dd id="detail-autoapprove">—</dd>
+        </div>
       </dl>
 
       <div class="table-wrap detail-wrap">
         <table class="detail-table detail-table-decisions">
           <colgroup>
             <col style="width: 32px">
-            <col style="width: 104px">
-            <col style="width: 130px">
+            <col style="width: 96px">
             <col style="width: 106px">
-            <col style="width: 92px">
-            <col style="width: 124px">
-            <col style="width: 84px">
-            <col style="width: 88px">
+            <col style="width: 128px">
+            <col style="width: 116px">
+            <col style="width: 82px">
+            <col style="width: 100px">
             <col style="width: 104px">
+            <col style="width: 128px">
           </colgroup>
           <thead>
             <tr>
@@ -205,14 +291,14 @@
                 <input type="checkbox" id="detail-check-all"
                        aria-label="Выбрать все позиции">
               </th>
-              <th>Артикул поставщика /<br>SKU</th>
+              <th>Артикул поставщика</th>
+              <th>Штрихкод<br>(EAN-13)</th>
               <th>Товар</th>
-              <th>СФ/Заказ</th>
-              <th class="num">Запрошено<br>к возврату, шт.</th>
-              <th class="num">Согласовано<br>к возврату, шт.</th>
-              <th class="num">Закупочная<br>цена/ед., руб.</th>
-              <th class="num">Сумма к возврату,<br>руб.</th>
-              <th>Статус</th>
+              <th>Документ поставки<br>(УПД/СФ и дата)</th>
+              <th class="num">Закупочная<br>цена</th>
+              <th class="num">Количество<br>к возврату</th>
+              <th class="num">Согласовано<br>поставщиком</th>
+              <th>Комментарий</th>
             </tr>
           </thead>
           <tbody id="detail-body">
@@ -220,6 +306,12 @@
           </tbody>
         </table>
       </div>
+
+      <p class="detail-note" id="detail-note">
+        Весь указанный в спецификации товар находится в надлежащем товарном
+        виде, в неповреждённой заводской упаковке, с полной комплектацией
+        и без следов эксплуатации.
+      </p>
     </div>
 
     <footer class="drawer-foot" id="drawer-footer" hidden>
