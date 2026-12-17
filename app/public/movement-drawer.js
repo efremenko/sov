@@ -7,15 +7,6 @@
     expired: 'Срок ссылки истёк',
   };
 
-  const DISCREPANCY_LABELS = {
-    none: 'Расхождений нет',
-    shortage: 'Недостача',
-    damaged_packaging: 'Повреждена упаковка',
-    defect: 'Брак',
-    typo_suspected: 'Похоже на опечатку',
-    other: 'Другое',
-  };
-
   const numberFormat = new Intl.NumberFormat('ru-RU');
   const dateFormat = new Intl.DateTimeFormat('ru-RU', {
     day: '2-digit',
@@ -58,10 +49,6 @@
 
   function statusLabel(status) {
     return MOVEMENT_STATUS_LABELS[status] || status;
-  }
-
-  function discrepancyLabel(code) {
-    return DISCREPANCY_LABELS[code] || DISCREPANCY_LABELS.other;
   }
 
   // Текст подсказки о жёстком лимите: к возврату поставщику нельзя заявить
@@ -378,33 +365,27 @@
     return over;
   }
 
-  function renderVerdict(item) {
-    const hasReason =
-      item.discrepancy_reason !== null &&
-      item.discrepancy_reason !== undefined;
-    const hasVerdict = hasReason || Boolean(item.ai_note);
-    if (!hasVerdict) return null;
+  // Статус ИИ-контролёра для бейджа. Приоритет у флага «требует проверки»,
+  // иначе выводится подпись причины расхождения. Пока задание не проверено,
+  // discrepancy_reason не проставлен, и бейджа нет.
+  const AI_BADGES = {
+    none: { label: 'По плану', className: 'is-ok' },
+    shortage: { label: 'Недостача', className: 'is-warn' },
+    defect: { label: 'Брак', className: 'is-bad' },
+    damaged_packaging: { label: 'Повреждена упаковка', className: 'is-warn' },
+    manual: { label: 'Требует проверки', className: 'is-attention' },
+  };
 
-    const box = createEl('div', 'movement-verdict');
-    box.dataset.itemId = String(item.item_id);
-    const reason =
-      item.discrepancy_reason && item.discrepancy_reason !== 'none'
-        ? discrepancyLabel(item.discrepancy_reason)
-        : 'По плану';
-    box.append(createEl('span', 'movement-ai-reason', reason));
-    if (item.ai_note) {
-      box.append(createEl('div', 'movement-ai-note', item.ai_note));
-    }
-    if (item.verified_qty !== null && item.verified_qty !== undefined) {
-      box.append(
-        createEl(
-          'span',
-          'movement-ai-verified',
-          `Подтверждено ИИ: ${formatNumber(item.verified_qty)} шт.`
-        )
-      );
-    }
-    return box;
+  function isAudited() {
+    return Boolean(state.movement && state.movement.audited);
+  }
+
+  function aiBadge(item) {
+    if (!item) return null;
+    const reason = item.discrepancy_reason;
+    if (reason === null || reason === undefined) return null;
+    if (item.requires_manual_check) return AI_BADGES.manual;
+    return AI_BADGES[reason] || AI_BADGES.manual;
   }
 
   function hasAnyComment(item) {
@@ -486,6 +467,66 @@
     const buffer = rowBufferQty(row);
     if (buffer === null) return null;
     return buffer + rowMarkdownQty(row);
+  }
+
+  // Подтверждённое ИИ количество по строке: у строки поставщика это остаток,
+  // распределённый по этой поставке, у позиции без разбивки — по позиции.
+  function rowVerifiedQty(row) {
+    return lineField(row.supplier || row.item, 'verified_qty');
+  }
+
+  // Строка расходится с выводом ИИ: подтверждено меньше факта либо у позиции
+  // есть причина расхождения. Проверяем только после проверки ИИ.
+  function rowHasAiWarning(row) {
+    if (!isAudited()) return false;
+    const reason = row.item.discrepancy_reason;
+    if (reason && reason !== 'none') return true;
+    const verified = rowVerifiedQty(row);
+    if (verified === null || verified === undefined) return false;
+    const fact = (rowBufferQty(row) || 0) + (rowMarkdownQty(row) || 0);
+    return verified < fact;
+  }
+
+  // Колонка «Комментарий и вывод ИИ»: комментарий склада (или его расшифровка
+  // от ИИ), бейдж статуса ИИ и замечание агента.
+  function renderCommentCell(row) {
+    const item = row.item;
+    const lineComment = String(
+      (row.supplier ? row.supplier.comment : item.comment) || ''
+    ).trim();
+    const decoded = isAudited()
+      ? String(item.decoded_comment || '').trim()
+      : '';
+    const note = isAudited() ? String(item.ai_note || '').trim() : '';
+    const badge = isAudited() ? aiBadge(item) : null;
+
+    if (!lineComment && !decoded && !note && !badge) {
+      return detailCell('—');
+    }
+
+    const cell = createEl('div', 'movement-comment-cell');
+    if (decoded) {
+      // Показываем расшифровку, исходный текст с латиницей — в подсказке.
+      const text = createEl('div', 'movement-comment-text', decoded);
+      if (lineComment) text.title = lineComment;
+      cell.append(text);
+      cell.append(
+        createEl('span', 'movement-comment-decoded', 'Исправлена раскладка')
+      );
+    } else if (lineComment) {
+      cell.append(createEl('div', 'movement-comment-text', lineComment));
+    }
+
+    if (badge) {
+      cell.append(
+        createEl('span', `movement-ai-badge ${badge.className}`, badge.label)
+      );
+    }
+    // Для «По плану» лишний текст не выводим.
+    if (note && (!badge || badge.label !== 'По плану')) {
+      cell.append(createEl('div', 'movement-ai-note', note));
+    }
+    return detailCell(cell);
   }
 
   function rowTotalPlan(row, buffer, markdown) {
@@ -736,22 +777,6 @@
     return title;
   }
 
-  function renderBlockVerdicts(block) {
-    const container = createEl('div', 'movement-block-verdicts');
-    const seen = new Set();
-    block.rows.forEach(({ item }) => {
-      const key = String(item.item_id);
-      if (seen.has(key)) return;
-      seen.add(key);
-      if (!itemHasAiConcern(item) && !String(item.ai_note || '').trim()) {
-        return;
-      }
-      const verdict = renderVerdict(item);
-      if (verdict) container.append(verdict);
-    });
-    return container.childNodes.length ? container : null;
-  }
-
   function renderMovementBlock(block, editable) {
     const section = createEl('section', 'movement-block');
     section.dataset.blockKey = block.key;
@@ -768,14 +793,19 @@
     );
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    ['Место отбора', 'План, шт.', 'Факт Б-02, шт.', 'Факт У-01, шт.', 'Комментарий склада'].forEach(
-      (label, index) => {
-        const th = document.createElement('th');
-        th.textContent = label;
-        if (index === 1 || index === 2 || index === 3) th.className = 'num';
-        headRow.append(th);
-      }
-    );
+    [
+      'Место отбора',
+      'План, шт.',
+      'Факт Б-02, шт.',
+      'Факт У-01, шт.',
+      'Подтверждено ИИ, шт.',
+      'Комментарий и вывод ИИ',
+    ].forEach((label, index) => {
+      const th = document.createElement('th');
+      th.textContent = label;
+      if (index >= 1 && index <= 4) th.className = 'num';
+      headRow.append(th);
+    });
     thead.append(headRow);
     table.append(thead);
 
@@ -864,15 +894,27 @@
         tr.append(
           detailCell(bufferInput, 'num'),
           detailCell(markdownInput, 'num'),
+          detailCell('—', 'num movement-verified'),
           detailCell(area)
         );
       } else {
         const buffer = rowBufferQty(row);
         const markdown = rowMarkdownQty(row);
+        const verified = isAudited() ? rowVerifiedQty(row) : null;
+        const verifiedCell = detailCell(
+          verified === null || verified === undefined
+            ? '—'
+            : formatNumber(verified),
+          'num movement-verified'
+        );
+        if (rowHasAiWarning(row)) {
+          verifiedCell.classList.add('is-ai-warning');
+        }
         tr.append(
           detailCell(buffer === null ? '—' : formatNumber(buffer), 'num'),
           detailCell(formatNumber(markdown), 'num'),
-          detailCell((supplier ? supplier.comment : item.comment) || '—')
+          verifiedCell,
+          renderCommentCell(row)
         );
       }
 
@@ -890,19 +932,18 @@
     const planTotalCell = detailCell('—', 'num movement-total-plan');
     const bufferTotalCell = detailCell('—', 'num movement-total-buffer');
     const markdownTotalCell = detailCell('—', 'num movement-total-markdown');
+    const verifiedTotalCell = detailCell('—', 'num movement-total-verified');
     footRow.append(
       labelCell,
       planTotalCell,
       bufferTotalCell,
       markdownTotalCell,
+      verifiedTotalCell,
       detailCell('')
     );
     tfoot.append(footRow);
     table.append(tfoot);
     section.append(table);
-
-    const verdicts = renderBlockVerdicts(block);
-    if (verdicts) section.append(verdicts);
 
     function refresh() {
       const plannedTotal = block.rows.reduce(
@@ -920,6 +961,10 @@
         (sum, value) => sum + (Number(value) || 0),
         0
       );
+      const verifiedTotal = block.rows.reduce(
+        (sum, entry) => sum + (rowVerifiedQty(entry) || 0),
+        0
+      );
 
       planTotalCell.textContent = formatNumber(plannedTotal);
       bufferTotalCell.textContent = allKnown
@@ -927,6 +972,9 @@
         : '—';
       markdownTotalCell.textContent = allKnown
         ? formatNumber(markdownTotal)
+        : '—';
+      verifiedTotalCell.textContent = isAudited()
+        ? formatNumber(verifiedTotal)
         : '—';
 
       rowRecords.forEach((record) => {

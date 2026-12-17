@@ -705,10 +705,6 @@
   border-bottom: 1px solid #eef2ec;
 }
 
-.movement-block-verdicts {
-  padding-top: 8px;
-}
-
 .movement-location-name {
   font-weight: 600;
   color: #1d2a22;
@@ -719,27 +715,27 @@
 }
 
 .movement-suppliers-block th:nth-child(1) {
-  width: 24%;
+  width: 20%;
 }
 
 .movement-suppliers-block th:nth-child(2) {
-  width: 9%;
+  width: 8%;
 }
 
 .movement-suppliers-block th:nth-child(3) {
-  width: 11%;
+  width: 9%;
 }
 
 .movement-suppliers-block th:nth-child(4) {
-  width: 11%;
+  width: 9%;
 }
 
 .movement-suppliers-block th:nth-child(5) {
-  width: 23%;
+  width: 12%;
 }
 
 .movement-suppliers-block th:nth-child(6) {
-  width: 22%;
+  width: 42%;
 }
 
 .movement-suppliers-block tfoot td {
@@ -959,7 +955,7 @@
   margin: 0;
   font-size: 13px;
   color: #643f00;
-  white-space: pre-wrap;
+  white-space: pre-line;
 }
 
 .movement-ai.is-empty p {
@@ -970,40 +966,73 @@
   color: #7a2f22;
 }
 
-.movement-ai-reason {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #eef1ed;
-  color: #405a48;
-  font-weight: 600;
+/* Колонка «Комментарий и вывод ИИ»: текст, расшифровка, бейдж и замечание. */
+.movement-comment-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
-.movement-ai.is-discrepancy .movement-ai-reason {
+.movement-comment-text {
+  flex: 1 1 100%;
+  color: #33413a;
+  overflow-wrap: anywhere;
+}
+
+.movement-comment-decoded {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: #8a5a00;
+  background: #fdf6e6;
+}
+
+.movement-ai-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.movement-ai-badge.is-ok {
+  color: #1f6b3a;
+  background: #e4f3e9;
+}
+
+.movement-ai-badge.is-warn {
+  color: #8a5a00;
+  background: #fdf6e6;
+}
+
+.movement-ai-badge.is-bad {
   color: #9b3b30;
+  background: #fdf1ec;
+}
+
+.movement-ai-badge.is-attention {
+  color: #5b4a7a;
+  background: #f1edf7;
 }
 
 .movement-ai-note {
-  margin-top: 6px;
+  flex: 1 1 100%;
+  font-size: 11.5px;
   color: #5d6f63;
 }
 
-.movement-ai-verified {
-  display: inline-block;
-  margin-top: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #1f6b3a;
+/* Подтверждённое ИИ количество расходится с фактом или у позиции есть причина. */
+.movement-verified.is-ai-warning::after {
+  content: ' ⚠';
 }
 
-.movement-verdict {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 10px;
-  padding-top: 8px;
-  border-top: 1px dashed #e3ebe1;
-  font-size: 12.5px;
+.movement-verified.is-ai-warning,
+.movement-total-verified.is-ai-warning {
+  color: #9b3b30;
+  font-weight: 700;
 }
 
 /* Компактный блок «Итого к возврату поставщику» под таблицей партии. */
