@@ -69,6 +69,33 @@ function expiryFrom(now = new Date(), hours = DEFAULT_EXPIRY_HOURS) {
 // ---------------------------------------------------------------------------
 // Исходящий контракт
 // ---------------------------------------------------------------------------
+// Префикс названия поставщика в комментарии склада («ООО «СтройБаза»: текст»).
+// Комментарии поставщиков передаются отдельно в suppliers[].comment, поэтому
+// в общем комментарии позиции агент не должен видеть их названия.
+const SUPPLIER_COMMENT_PREFIX =
+  /^(?:ООО|ОАО|ЗАО|ПАО|АО|ИП)\s*«[^»]{1,80}»\s*:\s*/;
+
+function stripSupplierPrefixes(text) {
+  return String(text || '')
+    .split(';')
+    .map((part) => part.trim().replace(SUPPLIER_COMMENT_PREFIX, '').trim())
+    .filter(Boolean)
+    .join('; ');
+}
+
+// Комментарий склада для ИИ: без префиксов поставщиков. Если по поставщикам
+// есть отдельные комментарии, склеиваем их без имён; иначе берём общий
+// комментарий позиции и снимаем возможные префиксы.
+function cleanWarehouseComment(line) {
+  const supplierComments = [];
+  for (const supplier of line.suppliers || []) {
+    const text = String(supplier.comment || '').trim();
+    if (text && !supplierComments.includes(text)) supplierComments.push(text);
+  }
+  if (supplierComments.length) return supplierComments.join('; ');
+  return stripSupplierPrefixes(line.warehouse_comment || line.note || '');
+}
+
 function buildDispatchPayload(movement, callbackUrl) {
   return {
     task_id: movement.id,
@@ -80,13 +107,14 @@ function buildDispatchPayload(movement, callbackUrl) {
       item_id: line.id,
       sku: line.sku,
       name: line.product_name,
+      location_name: line.location_name || line.location_code || '',
       planned_qty: Number(line.plan_qty) || 0,
       actual_qty:
         line.warehouse_actual_qty === null ||
         line.warehouse_actual_qty === undefined
           ? Number(line.plan_qty) || 0
           : Number(line.warehouse_actual_qty),
-      comment: line.warehouse_comment || line.note || '',
+      comment: cleanWarehouseComment(line),
       // Расшифровка по поставщикам: агент может указать, у кого именно
       // недостача, а не только «позиция № 3».
       suppliers: (line.suppliers || []).map((supplier) => ({
@@ -162,6 +190,12 @@ function parseCallbackPayload(raw) {
       reason,
       requires_manual_check: Boolean(entry.requires_manual_check),
       note: entry.note ? String(entry.note).slice(0, 4000) : null,
+      // Расшифровка комментария склада (например, после исправления
+      // раскладки клавиатуры). Необязательное поле.
+      decoded_comment:
+        entry.decoded_comment && String(entry.decoded_comment).trim()
+          ? String(entry.decoded_comment).trim().slice(0, 4000)
+          : null,
     };
   });
 
@@ -345,13 +379,15 @@ function createBufferAuditAdapter(options = {}) {
            SET verified_qty = COALESCE($2, verified_qty),
                discrepancy_reason = $3,
                ai_note = $4,
-               requires_manual_check = $5
-           WHERE id = $1 AND movement_id = $6`,
+               decoded_comment = $5,
+               requires_manual_check = $6
+           WHERE id = $1 AND movement_id = $7`,
           [
             row.id,
             item.verified_qty,
             item.reason,
             item.note,
+            item.decoded_comment,
             requiresManualCheck,
             movementId,
           ]

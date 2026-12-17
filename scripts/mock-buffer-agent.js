@@ -27,6 +27,24 @@ const baseUrl = (process.env.APP_BASE_URL || 'http://localhost:3000').replace(
 const secret = process.env.BUFFER_AGENT_SECRET || '';
 const callbackPath = '/api/integrations/buffer-audit/callback';
 
+// Раскладка QWERTY → ЙЦУКЕН: мок «исправляет» комментарий, набранный
+// латиницей, и возвращает расшифровку в decoded_comment.
+const LATIN_TO_CYRILLIC = {
+  q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ',
+  p: 'з', '[': 'х', ']': 'ъ', a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р',
+  j: 'о', k: 'л', l: 'д', ';': 'ж', "'": 'э', z: 'я', x: 'ч', c: 'с', v: 'м',
+  b: 'и', n: 'т', m: 'ь', ',': 'б', '.': 'ю',
+};
+
+function fixLayout(text) {
+  return String(text).replace(/[A-Za-z[\]{};:'",.<>-]/g, (ch) => {
+    const lower = ch.toLowerCase();
+    const mapped = LATIN_TO_CYRILLIC[lower];
+    if (!mapped) return ch;
+    return ch === lower ? mapped : mapped.toUpperCase();
+  });
+}
+
 function buildAnalysis(task) {
   const items = Array.isArray(task.items) ? task.items : [];
   let hasDiscrepancies = false;
@@ -42,12 +60,16 @@ function buildAnalysis(task) {
       requiresManualCheck = true;
     }
 
+    const comment = String(item.comment || '');
+    const decoded = /[A-Za-z]/.test(comment) ? fixLayout(comment) : null;
+
     return {
       item_id: item.item_id,
       sku: item.sku,
       verified_qty: actual,
       reason: mismatch ? 'shortage' : 'none',
       note: mismatch ? `В буфере ${actual} из ${planned}` : '',
+      decoded_comment: decoded,
     };
   });
 

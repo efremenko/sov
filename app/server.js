@@ -2957,7 +2957,8 @@ async function loadBufferTaskItems(movementId) {
          id AS item_id, line_no, location_code, location_name, sku, barcode,
          product_name, plan_qty, batch_ids, warehouse_actual_qty,
          warehouse_comment, verified_qty, fact_buffer_qty, fact_markdown_qty,
-         markdown_reason, discrepancy_reason, ai_note, requires_manual_check
+         markdown_reason, discrepancy_reason, ai_note, decoded_comment,
+         requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,
@@ -3000,6 +3001,7 @@ function bufferItemView(row) {
       ? reasonLabel(row.discrepancy_reason)
       : null,
     ai_note: row.ai_note || null,
+    decoded_comment: row.decoded_comment || null,
     requires_manual_check: Boolean(row.requires_manual_check),
     suppliers: Array.isArray(row.suppliers) ? row.suppliers : [],
   };
@@ -3281,7 +3283,7 @@ async function loadMovementForCard(movementId) {
          plan_qty, is_display, note,
          warehouse_actual_qty, warehouse_comment, verified_qty,
          fact_buffer_qty, fact_markdown_qty, markdown_reason,
-         discrepancy_reason, ai_note, requires_manual_check
+         discrepancy_reason, ai_note, decoded_comment, requires_manual_check
        FROM return_movement_item
        WHERE movement_id = $1
        ORDER BY line_no`,

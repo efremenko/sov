@@ -49,6 +49,7 @@ test('исходящий контракт: маппинг внутренних �
         id: 7,
         sku: 'KUH-005',
         product_name: 'Смеситель с фильтром',
+        location_name: 'Торговый зал · зона А-3',
         plan_qty: 10,
         warehouse_actual_qty: 9,
         warehouse_comment: 'Повреждена коробка',
@@ -84,6 +85,7 @@ test('исходящий контракт: маппинг внутренних �
     item_id: 7,
     sku: 'KUH-005',
     name: 'Смеситель с фильтром',
+    location_name: 'Торговый зал · зона А-3',
     planned_qty: 10,
     actual_qty: 9,
     comment: 'Повреждена коробка',
@@ -93,6 +95,8 @@ test('исходящий контракт: маппинг внутренних �
   // Факт не введён — в контракт идёт плановое количество.
   assert.equal(payload.items[1].actual_qty, 5);
   assert.equal(payload.items[1].comment, '');
+  // Нет человекочитаемого названия места — поле пустое.
+  assert.equal(payload.items[1].location_name, '');
 });
 
 test('исходящий контракт: разбивка по поставщикам передаётся агенту', () => {
@@ -155,6 +159,82 @@ test('исходящий контракт: разбивка по поставщ�
     suppliers.reduce((sum, s) => sum + s.actual_qty, 0),
     payload.items[0].actual_qty
   );
+  // Человекочитаемое название места берётся из location_name, иначе из кода.
+  assert.equal(payload.items[0].location_name, 'ТЗ-01');
+});
+
+test('исходящий контракт: комментарий склада уходит без префикса поставщика', () => {
+  const withSupplierComments = {
+    id: 91,
+    number: 'ПЗ-000091',
+    facility_code: 'ST-007',
+    lines: [
+      {
+        id: 601,
+        sku: 'KUH-005',
+        product_name: 'Смеситель с фильтром',
+        location_name: 'Склад · ячейка А-01-01',
+        plan_qty: 4,
+        warehouse_actual_qty: 3,
+        warehouse_comment: 'ООО «АкваТерм»: повреждена коробка',
+        suppliers: [
+          {
+            supplier_id: 4,
+            name: 'ООО «АкваТерм»',
+            supply_numbers: 'П-00001',
+            planned_qty: 4,
+            actual_qty: 3,
+            comment: 'повреждена коробка',
+          },
+        ],
+      },
+      {
+        id: 602,
+        sku: 'SAN-002',
+        product_name: 'Душевая кабина',
+        location_name: 'Торговый зал · зона А-1',
+        plan_qty: 5,
+        warehouse_actual_qty: 4,
+        // Префикс сохранён в комментарии позиции, отдельных комментариев нет.
+        warehouse_comment: 'ООО «СтройБаза»: не нашли больше',
+        suppliers: [],
+      },
+    ],
+  };
+
+  const payload = buildDispatchPayload(
+    withSupplierComments,
+    'https://example.test/cb'
+  );
+
+  // Комментарии поставщиков склеены без названий.
+  assert.equal(payload.items[0].comment, 'повреждена коробка');
+  // Префикс «ООО «…»:» снят и из общего комментария позиции.
+  assert.equal(payload.items[1].comment, 'не нашли больше');
+});
+
+test('исходящий контракт: снимаются префиксы всех поставщиков в комментарии', () => {
+  const movement = {
+    id: 92,
+    number: 'ПЗ-000092',
+    facility_code: 'ST-007',
+    lines: [
+      {
+        id: 701,
+        sku: 'KUH-005',
+        product_name: 'Смеситель с фильтром',
+        location_name: 'Склад · ячейка А-01-01',
+        plan_qty: 2,
+        warehouse_actual_qty: 2,
+        warehouse_comment:
+          'ООО «АкваТерм»: текст1; ООО «СтройБаза»: текст2',
+        suppliers: [],
+      },
+    ],
+  };
+
+  const payload = buildDispatchPayload(movement, 'https://example.test/cb');
+  assert.equal(payload.items[0].comment, 'текст1; текст2');
 });
 
 test('входящий контракт: корректный payload разбирается в нормализованные поля', () => {  const parsed = parseCallbackPayload({
@@ -288,6 +368,20 @@ test('входящий контракт: нулевой verified_qty сохра�
   assert.equal(parsed.items[0].verified_qty, 0);
   assert.equal(parsed.items[0].reason, 'none');
   assert.equal(parsed.items[0].note, null);
+});
+
+test('входящий контракт: decoded_comment сохраняется, при отсутствии — null', () => {
+  const parsed = parseCallbackPayload({
+    task_id: 9,
+    analysis: {
+      items_analysis: [
+        { item_id: 1, reason: 'none', decoded_comment: 'Проверить витрину' },
+        { item_id: 2, reason: 'shortage' },
+      ],
+    },
+  });
+  assert.equal(parsed.items[0].decoded_comment, 'Проверить витрину');
+  assert.equal(parsed.items[1].decoded_comment, null);
 });
 
 test('коды причин: у каждого кода есть метка', () => {
