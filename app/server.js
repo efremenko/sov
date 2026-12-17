@@ -10,6 +10,10 @@ const { runAgreements, agreementsDir, lastSuccessfulRunAt } = require('./lib/agr
 const { checkAgreementAccess, meetsShareThreshold } = require('./lib/agreement-rules');
 const { buildReturnRequestNumber } = require('./lib/return-request-number');
 const {
+  RETURN_REQUEST_STATUS_LABELS,
+  recalculateReturnRequestStatuses,
+} = require('./lib/return-request-status');
+const {
   createBufferAuditAdapter,
   generateToken,
   safeEqual,
@@ -70,6 +74,29 @@ const RETURN_STATUSES = {
 
 function statusLabel(status) {
   return RETURN_STATUSES[status] || RETURN_STATUSES.pending;
+}
+
+// Подпись статуса позиции заявки в карточках заявок (кабинет, дашборд,
+// портал поставщика). Зависит от решения поставщика и статуса партии.
+function requestItemStatusLabel(item) {
+  if (!item || !item.decision) return 'Ожидает решения поставщика';
+  switch (item.batch_status) {
+    case 'awaiting_confirmation':
+      return 'В работе у ритейлера';
+    case 'supplier_approved':
+    case 'agreed_in_sov':
+      return 'Ожидает включения в СОВ';
+    case 'processing_completed':
+      return 'Включено в СОВ';
+    case 'supplier_rejected':
+      return 'Отклонено поставщиком';
+    case 'returned_to_sale':
+      return 'Отменено (возвращена в продажу)';
+    default:
+      return item.decision === 'rejected'
+        ? 'Отклонено поставщиком'
+        : 'Ожидает включения в СОВ';
+  }
 }
 
 // Фиксированные ФИО. Справочник сотрудников и выбор исполнителя убраны:
@@ -700,7 +727,8 @@ app.get('/api/cabinet/items', async (req, res, next) => {
            agreement_date,
            movement_id,
            movement_number,
-           movement_task_status
+           movement_task_status,
+           status_reason
          FROM (
            SELECT d.*, bc.qty_counted, bc.counted_at, bc.qty_buffer,
                   COALESCE(s.return_method, 'store') AS return_method,
@@ -708,9 +736,11 @@ app.get('/api/cabinet/items', async (req, res, next) => {
                   ra.agreement_date,
                   lm.id AS movement_id,
                   lm.number AS movement_number,
-                  lm.task_status AS movement_task_status
+                  lm.task_status AS movement_task_status,
+                  bsr.reason AS status_reason
            FROM v_dead_stock d
            LEFT JOIN batch_count bc ON bc.batch_id = d.batch_id
+           LEFT JOIN batch_status bsr ON bsr.batch_id = d.batch_id
            LEFT JOIN supplier s ON s.id = d.supplier_id
            LEFT JOIN return_agreements ra ON ra.id = d.agreement_id
            LEFT JOIN LATERAL (
@@ -734,6 +764,9 @@ app.get('/api/cabinet/items', async (req, res, next) => {
       items: itemsResult.rows.map((row) => ({
         ...row,
         status_label: statusLabel(row.status),
+        // Причина awaiting_confirmation: после частичного согласования
+        // поставщиком (< 70 %) сотрудник может подтвердить включение в СОВ.
+        supplier_partial: row.status_reason === 'supplier_partial',
         agreement_pdf_url: agreementPdfUrl(row.agreement_id, {
           facilityId: row.facility_id,
         }),
@@ -1218,6 +1251,7 @@ async function loadEmployeeDecisionItems(client, itemIds) {
   const { rows } = await client.query(
     `SELECT
        i.id,
+       i.request_id,
        i.batch_id,
        i.product_name,
        i.employee_decision,
@@ -1293,6 +1327,11 @@ app.post('/api/cabinet/return-request-items/confirm-sov', async (req, res, next)
         [items.map((row) => Number(row.id))]
       );
 
+      await recalculateReturnRequestStatuses(
+        client,
+        items.map((row) => row.request_id)
+      );
+
       await client.query('COMMIT');
       res.json({ ok: true, status: 'agreed_in_sov' });
     } catch (error) {
@@ -1314,18 +1353,30 @@ app.post('/api/cabinet/return-request-items/return-to-sale', async (req, res, ne
     const facilityId = parseId(body.facility_id);
     if (!facilityId) throw httpError(400, 'Не указан магазин');
 
-    const itemIds = normalizeBatchIds(body.item_ids);
+    const batchIds = normalizeBatchIds(body.batch_ids || body.item_ids);
     const employeeName = cabinetEmployeeName(body);
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
-      const items = await loadEmployeeDecisionItems(client, itemIds);
-      if (items.length !== itemIds.length) {
+      const { rows: items } = await client.query(
+        `SELECT
+           b.id AS batch_id,
+           b.facility_id,
+           p.name AS product_name,
+           COALESCE(bs.status, 'pending') AS status
+         FROM stock_batch b
+         JOIN product p ON p.id = b.product_id
+         LEFT JOIN batch_status bs ON bs.batch_id = b.id
+         WHERE b.id = ANY($1::bigint[])
+           AND b.facility_id = $2
+         FOR UPDATE OF b`,
+        [batchIds, facilityId]
+      );
+      if (items.length !== batchIds.length) {
         throw httpError(400, 'Часть позиций недоступна. Обновите список');
       }
-      assertFacility(items, facilityId);
 
       const allowed = new Set(['awaiting_submission', 'awaiting_confirmation']);
       const wrong = items.find((row) => !allowed.has(row.status));
@@ -1346,11 +1397,24 @@ app.post('/api/cabinet/return-request-items/return-to-sale', async (req, res, ne
         employeeName
       );
 
+      // Позиции, уже включённые в заявку (awaiting_confirmation после
+      // частичного согласования), фиксируют решение сотрудника.
       await client.query(
         `UPDATE supplier_return_request_item
          SET employee_decision = 'return_to_sale', employee_decided_at = now()
-         WHERE id = ANY($1::bigint[])`,
-        [items.map((row) => Number(row.id))]
+         WHERE batch_id = ANY($1::bigint[])`,
+        [batchIds]
+      );
+
+      const { rows: requestRows } = await client.query(
+        `SELECT DISTINCT request_id
+         FROM supplier_return_request_item
+         WHERE batch_id = ANY($1::bigint[])`,
+        [batchIds]
+      );
+      await recalculateReturnRequestStatuses(
+        client,
+        requestRows.map((row) => row.request_id)
       );
 
       await client.query('COMMIT');
@@ -1419,6 +1483,25 @@ app.post('/api/cabinet/movements/:id/return-to-sale', async (req, res, next) => 
           status: 'returned_to_sale',
         })),
         employeeName
+      );
+
+      await client.query(
+        `UPDATE supplier_return_request_item
+         SET employee_decision = 'return_to_sale', employee_decided_at = now()
+         WHERE batch_id = ANY($1::bigint[])`,
+        [items.map((row) => Number(row.batch_id))]
+      );
+
+      // Заявки, в которые входят эти партии, пересчитывают статус.
+      const { rows: requestRows } = await client.query(
+        `SELECT DISTINCT request_id
+         FROM supplier_return_request_item
+         WHERE batch_id = ANY($1::bigint[])`,
+        [items.map((row) => Number(row.batch_id))]
+      );
+      await recalculateReturnRequestStatuses(
+        client,
+        requestRows.map((row) => row.request_id)
       );
 
       await client.query('COMMIT');
@@ -1812,7 +1895,7 @@ async function createMovement(body, options = {}) {
         number,
         source.facilityId,
         employeeName,
-        'Возврат поставщику',
+        OPERATION_BASIS,
         TARGET_ZONE,
         totalSku,
         totalQty,
@@ -1887,7 +1970,7 @@ async function createMovement(body, options = {}) {
       city: source.facility.city,
       employee_name: employeeName,
       batch_ids: source.batchIds,
-      basis: 'Возврат поставщику',
+      basis: OPERATION_BASIS,
       target_zone: TARGET_ZONE,
       total_sku: totalSku,
       total_qty: totalQty,
@@ -1928,6 +2011,30 @@ async function createMovement(body, options = {}) {
 
 function movementFilename(movement) {
   return `zadanie-v-bufernuyu-zonu-${movement.facility_code}-${movement.id}.pdf`;
+}
+
+// Вид операции, приоритет, основание и зоны задания — фиксированные
+// значения из ТЗ.
+const OPERATION_TITLE = 'Сбор мертвого стока (Возврат / Уценка)';
+const OPERATION_PRIORITY = 'Стандартный';
+const OPERATION_BASIS =
+  'Распоряжение коммерческого отдела № 08-Р от 15.12.2026 ' +
+  '(ротация ассортимента / возврат неликвидов)';
+const SOURCE_ZONES_LABEL = 'Торговый зал, Демостенды, Склад';
+const TARGET_ZONE_BUFFER_NOTE =
+  'Буферная зона подготовки возвратов (Б-02): целая заводская коробка, ' +
+  'полная комплектность, товарный вид.';
+const TARGET_ZONE_MARKDOWN_NOTE =
+  'Зона уценки / карантина (У-01): отсутствует или порвана коробка, ' +
+  'нет паспорта/крепежа, есть царапины или следы стендового монтажа.';
+
+// Срок исполнения — дата и время формирования + 1 календарный день.
+function movementDueAt(createdAt) {
+  if (!createdAt) return null;
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return null;
+  date.setDate(date.getDate() + 1);
+  return date.toISOString();
 }
 
 function pdfRowBlock(doc, line, widths) {
@@ -2038,29 +2145,46 @@ function buildMovementPdf(movement) {
       });
 
     let y = top + 56;
-    const infoHeight = 64;
+    const infoHeight = 162;
+    const dueAt = movementDueAt(movement.created_at);
+    const formationAt = formatDateTime(movement.created_at);
 
     doc
       .roundedRect(left, y, contentWidth, infoHeight, 6)
       .fillAndStroke('#f4f8f1', '#dce7da');
 
-    const infoRow = (rowY, label, value, x, width) => {
+    const infoRow = (rowY, label, value, x, width, labelWidth = 88) => {
       doc.font('PT-Bold').fontSize(7.5).fillColor('#405a48');
-      doc.text(label, x, rowY, { width: 86, lineBreak: false });
+      doc.text(label, x, rowY, { width: labelWidth, lineBreak: false });
+      if (value === undefined || value === null || value === '') return;
       doc.font('PT').fontSize(8).fillColor('#1d2a22');
-      doc.text(value || '—', x + 88, rowY, {
-        width: width - 88,
+      doc.text(value, x + labelWidth, rowY, {
+        width: width - labelWidth,
         lineBreak: false,
         ellipsis: true,
       });
     };
 
-    infoRow(y + 8, 'Магазин:', `${movement.facility_code} · ${movement.facility_address}`, left + 10, 320);
-    infoRow(y + 8, 'Основание:', movement.basis, left + 330, 185);
-    infoRow(y + 26, 'Куда переместить:', movement.target_zone, left + 10, 320);
-    infoRow(y + 26, 'Ответственный:', movement.employee_name || '________________', left + 330, 185);
-    infoRow(y + 44, 'Дата создания:', formatDateTime(movement.created_at), left + 10, 320);
-    infoRow(y + 44, 'Позиций в задании:', String(movement.lines.length), left + 330, 185);
+    infoRow(y + 8, 'Магазин:', `${movement.facility_code} · ${movement.facility_address}`, left + 10, contentWidth - 20, 60);
+    infoRow(y + 26, 'Вид операции:', OPERATION_TITLE, left + 10, contentWidth - 20, 86);
+    infoRow(y + 44, 'Дата и время формирования:', formationAt, left + 10, 250, 118);
+    infoRow(y + 44, 'Срок исполнения:', `до ${formatDateTime(dueAt)}`, left + 268, contentWidth - 278, 86);
+    infoRow(y + 62, 'Приоритет:', OPERATION_PRIORITY, left + 10, 150, 66);
+    infoRow(y + 62, 'Позиций в задании:', String(movement.lines.length), left + 170, 190, 96);
+    infoRow(y + 62, 'Задание сформировал:', CABINET_EMPLOYEE, left + 350, contentWidth - 360, 98);
+    infoRow(y + 80, 'Зоны отбора:', SOURCE_ZONES_LABEL, left + 10, contentWidth - 20, 76);
+    infoRow(y + 98, 'Зона-получатель:', '', left + 10, contentWidth - 20, 86);
+
+    doc.font('PT').fontSize(6.8).fillColor('#1d2a22');
+    doc.text(`1. ${TARGET_ZONE_BUFFER_NOTE}`, left + 24, y + 109, {
+      width: contentWidth - 34,
+      lineGap: 0,
+    });
+    doc.text(`2. ${TARGET_ZONE_MARKDOWN_NOTE}`, left + 24, y + 121, {
+      width: contentWidth - 34,
+      lineGap: 0,
+    });
+    infoRow(y + 142, 'Основание:', OPERATION_BASIS, left + 10, contentWidth - 20, 70);
 
     y += infoHeight + 12;
 
@@ -2130,15 +2254,14 @@ function buildMovementPdf(movement) {
     // -----------------------------------------------------------------
     const columns = [
       { key: 'index', label: '№', width: 16, align: 'center' },
-      { key: 'sku', label: 'SKU', width: 48 },
+      { key: 'sku', label: 'SKU', width: 46 },
       { key: 'barcode', label: 'Штрихкод', width: 46 },
-      { key: 'product', label: 'Наименование', width: 96 },
+      { key: 'product', label: 'Наименование', width: 120 },
       { key: 'plan', label: 'Плановое\nкол-во, шт.', width: 38, align: 'center' },
-      { key: 'fact', label: 'Факт\nБ-02, шт.', width: 46, align: 'center' },
-      { key: 'markdown', label: 'Факт\nУ-01, шт.', width: 40, align: 'center' },
-      { key: 'reason', label: 'Причина\nуценки', width: 64 },
-      { key: 'comment', label: 'Комментарий\nсклада', width: 62 },
-      { key: 'location', label: 'Откуда забрать\n(место хранения)', width: 66 },
+      { key: 'fact', label: 'Факт\nБ-02, шт.', width: 44, align: 'center' },
+      { key: 'markdown', label: 'Факт\nУ-01, шт.', width: 42, align: 'center' },
+      { key: 'comment', label: 'Комментарий\nсклада', width: 81 },
+      { key: 'location', label: 'Место отбора', width: 90 },
     ];
 
     const widths = Object.fromEntries(
@@ -2351,29 +2474,24 @@ function buildMovementPdf(movement) {
       }
       columnX += widths.markdown;
 
-      // Причина уценки
+      // Комментарий склада — полем-рамкой для записи при расхождении/уценке
+      doc
+        .rect(columnX + 3, y + 4, widths.comment - 6, rowHeight - 8)
+        .lineWidth(0.5)
+        .strokeColor('#c8d6c6')
+        .stroke();
       doc
         .font('PT')
         .fontSize(6.2)
         .fillColor('#5d6f63')
-        .text(line.markdown_reason || '', columnX + 4, y + 6, {
-          width: widths.reason - 8,
-          lineGap: 0,
-        });
-      columnX += widths.reason;
-
-      // Комментарий склада
-      doc
-        .font('PT')
-        .fontSize(6.2)
-        .fillColor('#5d6f63')
-        .text(line.warehouse_comment || '', columnX + 4, y + 6, {
-          width: widths.comment - 8,
+        .text(line.warehouse_comment || '', columnX + 6, y + 7, {
+          width: widths.comment - 12,
+          height: rowHeight - 14,
           lineGap: 0,
         });
       columnX += widths.comment;
 
-      // Откуда забрать
+      // Место отбора
       doc
         .font('PT-Bold')
         .fontSize(7.6)
@@ -2419,15 +2537,24 @@ function buildMovementPdf(movement) {
       .fontSize(8.2)
       .fillColor('#1d2a22')
       .text(
-        'Сдал (сотрудник зала/склада): ____________________ / ____________________',
+        `Задание сформировал: ${CABINET_EMPLOYEE} / ____________________ /`,
         startX,
         y + 30,
         { width: tableWidth }
       )
       .text(
-        'Принял в буфер возврата (кладовщик): ______________ / ____________________',
+        `Сбор и приём по качеству и количеству выполнил: ${TASK_EXECUTOR} / ____________________ /`,
         startX,
-        y + 48,
+        y + 46,
+        { width: tableWidth }
+      )
+      .text(
+        'Дата и время закрытия задания: ' +
+          (movement.completed_at
+            ? formatDateTime(movement.completed_at)
+            : '____________________'),
+        startX,
+        y + 62,
         { width: tableWidth }
       );
 
@@ -2913,22 +3040,17 @@ function readFactText(raw, key) {
     : '';
 }
 
-// Проверки строки задания: факт больше плана требует комментария склада,
-// уценка — причины.
-function assertFactLine(label, planQty, buffer, markdown, reason, comment) {
-  if (buffer + markdown > planQty && !comment) {
+// Проверки строки задания: любое расхождение факта с планом (и излишек,
+// и недостача), а также уценка (У-01 > 0) требуют комментария склада.
+// Отдельного поля «Причина уценки» больше нет.
+function assertFactLine(label, planQty, buffer, markdown, comment) {
+  const mismatch = buffer + markdown !== planQty;
+  if ((mismatch || markdown > 0) && !comment) {
     throw httpError(
       400,
-      `Факт по позиции ${label} превышает план — ` +
-        'заполните комментарий склада',
+      `Заполните комментарий склада по позиции ${label}: ` +
+        'факт не совпадает с планом или есть уценка',
       'COMMENT_REQUIRED'
-    );
-  }
-  if (markdown > 0 && !reason) {
-    throw httpError(
-      400,
-      `Укажите причину отправки в уценку: ${label}`,
-      'REASON_REQUIRED'
     );
   }
 }
@@ -2979,14 +3101,12 @@ async function saveMovementActuals(client, movementId, rawItems) {
         'Количество в уценку',
         0
       );
-      const reason = readFactText(raw, 'markdown_reason');
       const comment = readFactText(raw, 'comment');
       assertFactLine(
         `«${productName}»`,
         planQty,
         buffer,
         markdown,
-        reason,
         comment
       );
 
@@ -3004,7 +3124,8 @@ async function saveMovementActuals(client, movementId, rawItems) {
           buffer + markdown,
           buffer,
           markdown,
-          reason,
+          // Для совместимости храним комментарий склада в markdown_reason.
+          comment,
           comment,
           movementId,
         ]
@@ -3069,11 +3190,10 @@ async function saveMovementActuals(client, movementId, rawItems) {
         'Количество в уценку',
         0
       );
-      const reason = readFactText(entry, 'markdown_reason');
       const comment = readFactText(entry, 'comment');
 
       const supplierPlan = Number(supplier.planned_qty) || 0;
-      assertFactLine(label, supplierPlan, buffer, markdown, reason, comment);
+      assertFactLine(label, supplierPlan, buffer, markdown, comment);
 
       await client.query(
         `UPDATE return_movement_item_supplier
@@ -3089,7 +3209,8 @@ async function saveMovementActuals(client, movementId, rawItems) {
           buffer + markdown,
           buffer,
           markdown,
-          reason,
+          // Для совместимости храним комментарий склада в markdown_reason.
+          comment,
           comment,
           itemId,
           movementId,
@@ -3098,8 +3219,8 @@ async function saveMovementActuals(client, movementId, rawItems) {
 
       totalBuffer += buffer;
       totalMarkdown += markdown;
-      if (reason && !reasons.includes(reason)) reasons.push(reason);
       if (comment) {
+        if (!reasons.includes(comment)) reasons.push(comment);
         supplierComments.push(`${supplier.name}: ${comment}`);
       }
     }
@@ -3228,8 +3349,11 @@ function movementCardView(movement) {
     store_name: movement.facility_name || movement.facility_code,
     store_code: movement.facility_code,
     store_address: movement.facility_address || '',
-    employee_name: movement.employee_name || '',
+    employee_name: CABINET_EMPLOYEE,
     created_at: movement.created_at,
+    due_at: movementDueAt(movement.created_at),
+    operation: OPERATION_TITLE,
+    priority: OPERATION_PRIORITY,
     status: movement.task_status,
     expires_at: movement.expires_at,
     completed_at: movement.completed_at,
@@ -3240,7 +3364,7 @@ function movementCardView(movement) {
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
-    assigned_staff_name: movement.assigned_staff_name || null,
+    assigned_staff_name: TASK_EXECUTOR,
     assigned_at: movement.assigned_at || null,
     completed_manually: Boolean(movement.completed_manually),
   };
@@ -3254,6 +3378,9 @@ function bufferTaskView(movement) {
     store_code: movement.facility_code,
     store_address: movement.facility_address || '',
     created_at: movement.created_at,
+    due_at: movementDueAt(movement.created_at),
+    operation: OPERATION_TITLE,
+    priority: OPERATION_PRIORITY,
     status: movement.task_status,
     expires_at: movement.expires_at,
     completed_at: movement.completed_at,
@@ -3265,7 +3392,7 @@ function bufferTaskView(movement) {
     has_discrepancies: Boolean(movement.has_discrepancies),
     requires_manual_check: Boolean(movement.requires_manual_check),
     ai_summary: movement.ai_summary || null,
-    assigned_staff_name: movement.assigned_staff_name || null,
+    assigned_staff_name: TASK_EXECUTOR,
   };
 }
 
@@ -4026,13 +4153,8 @@ const SHIPPING_METHOD_LABELS = {
 };
 
 // Статусы заявки поставщику. Не путать с RETURN_STATUSES — это статусы
-// позиций в кабинете магазина.
-const SUPPLIER_REQUEST_STATUS_LABELS = {
-  pending: 'Ожидает согласования',
-  approved: 'Согласована',
-  partially_approved: 'Частично согласована',
-  rejected: 'Отклонена',
-};
+// позиций в кабинете магазина. Значения и подписи — в общем модуле.
+const SUPPLIER_REQUEST_STATUS_LABELS = RETURN_REQUEST_STATUS_LABELS;
 
 const SUPPLIER_DECISION_LABELS = {
   approved: 'Согласовано',
@@ -4132,9 +4254,10 @@ app.get('/api/supplier/returns/filters', async (req, res, next) => {
          GROUP BY status
          ORDER BY CASE status
            WHEN 'pending' THEN 0
-           WHEN 'approved' THEN 1
-           WHEN 'partially_approved' THEN 2
-           ELSE 3
+           WHEN 'in_work_retailer' THEN 1
+           WHEN 'awaiting_sov' THEN 2
+           WHEN 'completed' THEN 3
+           ELSE 4
          END`
       ),
     ]);
@@ -4439,11 +4562,14 @@ async function loadSupplierReturnDetail(id) {
          THEN (COALESCE(i.qty_approved, i.qty) * 10 >= i.qty * 7)
        END AS agreement_eligible,
        rr.name AS reject_reason_name,
+       COALESCE(bs.status, 'pending') AS batch_status,
+       bs.reason AS batch_status_reason,
        s.invoice_number,
        s.number AS supply_number,
        s.received_at AS supply_date
      FROM supplier_return_request_item i
      JOIN supplier_return_request sr ON sr.id = i.request_id
+     LEFT JOIN batch_status bs ON bs.batch_id = i.batch_id
      LEFT JOIN supplier_product spx
             ON spx.supplier_id = sr.supplier_id AND spx.product_id = i.product_id
      LEFT JOIN return_reject_reason rr ON rr.code = i.reject_reason_code
@@ -4474,6 +4600,7 @@ async function loadSupplierReturnDetail(id) {
   const items = itemsResult.rows.map((item) => ({
     ...item,
     unit: RETURN_ITEM_UNIT,
+    item_status_label: requestItemStatusLabel(item),
     agreement_pdf_url: agreementPdfUrl(item.agreement_id, {
       supplierId: request.supplier_id,
     }),
@@ -4989,27 +5116,16 @@ app.post('/api/supplier/returns/:id/decision', async (req, res, next) => {
       await setBatchStatuses(client, statusEntries, 'Поставщик');
     }
 
-    const approvedCount = statusEntries.filter(
-      (entry) => entry.status === 'supplier_approved'
-    ).length;
-    const rejectedCount = statusEntries.filter(
-      (entry) => entry.status === 'supplier_rejected'
-    ).length;
-    const totalCount = statusEntries.length;
-    const status = totalCount > 0 && approvedCount === totalCount
-      ? 'approved'
-      : totalCount > 0 && rejectedCount === totalCount
-        ? 'rejected'
-        : 'partially_approved';
-
     await client.query(
       `UPDATE supplier_return_request
-       SET status = $2, decided_at = now(),
+       SET decided_at = now(),
            decided_by_name = COALESCE($3, decided_by_name),
            decided_by_contact = COALESCE($4, decided_by_contact)
        WHERE id = $1`,
-      [id, status, decidedByName, decidedByContact]
+      [id, decidedByName, decidedByContact]
     );
+
+    await recalculateReturnRequestStatuses(client, [id]);
 
     await client.query('COMMIT');
   } catch (error) {
@@ -5143,11 +5259,13 @@ async function autoApproveReturnRequests(db = pool, logger = console) {
 
       await client.query(
         `UPDATE supplier_return_request
-         SET status = 'approved', decided_at = now(),
+         SET decided_at = now(),
              decided_by_name = 'Автосогласование'
          WHERE id = $1`,
         [request.id]
       );
+
+      await recalculateReturnRequestStatuses(client, [request.id]);
 
       await client.query('COMMIT');
       approved += 1;

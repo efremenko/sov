@@ -126,12 +126,13 @@
           <table class="cabinet-table">
             <colgroup>
               <col style="width: 36px">
-              <col style="width: 190px">
-              <col style="width: 300px">
+              <col style="width: 170px">
+              <col style="width: 250px">
+              <col style="width: 130px">
+              <col style="width: 140px">
               <col style="width: 150px">
-              <col style="width: 170px">
-              <col style="width: 170px">
-              <col style="width: 170px">
+              <col style="width: 150px">
+              <col style="width: 150px">
             </colgroup>
             <thead>
               <tr>
@@ -140,14 +141,15 @@
                 </th>
                 <th>Поставщик</th>
                 <th>Товар и&nbsp;артикул (SKU)</th>
-                <th class="num">К возврату,<br>план / факт</th>
-                <th class="num">Сумма к возврату,<br>план / факт</th>
+                <th>Поставка</th>
+                <th class="num">К возврату,<br>план / факт, шт.</th>
+                <th class="num">Сумма к возврату,<br>план / факт, ₽</th>
                 <th>Статус</th>
                 <th>Документы</th>
               </tr>
             </thead>
             <tbody id="items-body">
-              <tr><td colspan="7" class="empty">Загрузка данных…</td></tr>
+              <tr><td colspan="8" class="empty">Загрузка данных…</td></tr>
             </tbody>
           </table>
         </div>
@@ -186,6 +188,8 @@
         <span class="action-group-label">Статус возврата</span>
         <div class="action-group-buttons">
           <button type="button" id="submit-approval" class="btn btn-small" hidden title="Перевести в статус «На согласовании»">Отправить на согласование поставщику</button>
+          <button type="button" id="confirm-sov" class="btn btn-small" hidden title="Перевести в статус «Согласовано в СОВ»">Подтвердить включение в СОВ</button>
+          <button type="button" id="return-to-sale" class="btn btn-small btn-ghost" hidden title="Вернуть выбранные позиции в продажу">Вернуть в продажу</button>
         </div>
       </div>
     </div>
@@ -258,7 +262,7 @@
               <th>Артикул поставщика</th>
               <th>Товар</th>
               <th>Документ поставки/СФ</th>
-              <th class="num">Закупочная<br>цена/ед., руб.</th>
+              <th class="num">Закупочная<br>цена/ед., ₽</th>
               <th class="num">Запрошено<br>к возврату, шт.</th>
               <th class="num">Согласовано<br>к возврату, шт.</th>
               <th>Статус</th>
@@ -300,16 +304,28 @@
           <dd id="movement-detail-store">—</dd>
         </div>
         <div>
-          <dt>Автор задания</dt>
-          <dd id="movement-detail-author">—</dd>
+          <dt>Вид операции</dt>
+          <dd id="movement-detail-operation">—</dd>
         </div>
-        <div id="movement-detail-expires-row">
-          <dt>Ссылка действует до</dt>
-          <dd id="movement-detail-expires">—</dd>
+        <div>
+          <dt>Срок исполнения</dt>
+          <dd id="movement-detail-due">—</dd>
+        </div>
+        <div>
+          <dt>Приоритет</dt>
+          <dd id="movement-detail-priority">—</dd>
+        </div>
+        <div>
+          <dt>Задание сформировал</dt>
+          <dd id="movement-detail-author">—</dd>
         </div>
         <div>
           <dt>Исполнитель</dt>
           <dd id="movement-detail-assigned">—</dd>
+        </div>
+        <div id="movement-detail-expires-row">
+          <dt>Ссылка действует до</dt>
+          <dd id="movement-detail-expires">—</dd>
         </div>
       </dl>
 

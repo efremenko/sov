@@ -95,16 +95,24 @@ function itemStatusLabel(item) {
   return (item && item.status_label) || STATUS_LABELS[status] || STATUS_LABELS.pending;
 }
 
-// Строку можно выбрать, если она ждёт отправки поставщику (даже если уже
-// привязана к заданию) либо ещё не включена в задание на перемещение.
+// Строку можно выбрать, если по её статусу доступно действие в кабинете:
+// «Ожидает обработки» (создать задание), «Ожидает отправки на согласование
+// поставщику» (отправить / вернуть в продажу), «Ожидает подтверждения»
+// (подтвердить включение в СОВ при частичном согласовании / вернуть в продажу).
+const SELECTABLE_STATUSES = new Set([
+  'pending',
+  'awaiting_submission',
+  'awaiting_confirmation',
+]);
+
 function isRowSelectable(item) {
-  return itemStatus(item) === 'awaiting_submission' || !item.movement_id;
+  return SELECTABLE_STATUSES.has(itemStatus(item));
 }
 
-// Позицию можно включить в новое задание на перемещение: она не привязана
-// к другому заданию и ещё не отправлена на согласование поставщику.
+// Позицию можно включить в новое задание на перемещение — только «Ожидает
+// обработки» и ещё не привязанную к заданию.
 function isMovementEligible(item) {
-  return !item.movement_id && itemStatus(item) !== 'awaiting_submission';
+  return itemStatus(item) === 'pending' && !item.movement_id;
 }
 
 function statusClass(status) {
@@ -502,7 +510,7 @@ function renderItems(data) {
   if (!state.pageItems.length) {
     const row = document.createElement('tr');
     const empty = cell('По выбранным фильтрам ничего не найдено', 'empty');
-    empty.colSpan = 7;
+    empty.colSpan = 8;
     row.append(empty);
     body.append(row);
   } else {
@@ -525,17 +533,12 @@ function renderItems(data) {
       if (!isRowSelectable(item)) {
         checkbox.disabled = true;
         checkbox.checked = false;
-        checkbox.title = item.movement_id
-          ? `Позиция уже включена в задание ${item.movement_number || ''}`.trim()
-          : 'Позицию нельзя выбрать в текущем статусе';
+        checkbox.title = 'Позицию нельзя выбрать в текущем статусе';
       } else if (statusLock && itemStatus(item) !== statusLock) {
         // Уже выбрана позиция другого статуса — эту строку блокируем.
         checkbox.disabled = true;
         checkbox.checked = false;
         checkbox.title = MIXED_STATUS_HINT;
-      } else if (item.movement_id) {
-        checkbox.title =
-          'Позиция готова к отправке поставщику — можно выделить';
       }
       checkCell.append(checkbox);
 
@@ -543,6 +546,7 @@ function renderItems(data) {
         checkCell,
         cell(item.supplier_name, 'cell-strong'),
         cell(productArticleCell(item)),
+        cell(item.supply_number || '—', 'cell-supply'),
         cell(createPlanFactQtyCell(item), 'num cell-plan-fact'),
         cell(createPlanFactAmountCell(item), 'num cell-cost'),
         cell(createStatusBadge(item), 'status-cell'),
@@ -631,9 +635,6 @@ function updateRowCheckboxAvailability() {
     if (blocked) {
       checkbox.checked = false;
       checkbox.title = MIXED_STATUS_HINT;
-    } else if (item.movement_id) {
-      checkbox.title =
-        'Позиция готова к отправке поставщику — можно выделить';
     } else {
       checkbox.removeAttribute('title');
     }
@@ -679,14 +680,23 @@ function updateSelectionBar() {
   document.body.classList.toggle('has-selection', count > 0);
 
   const submitButton = $('submit-approval');
+  const confirmButton = $('confirm-sov');
+  const returnButton = $('return-to-sale');
   const magicLinkButton = $('magic-link');
 
-  // Позиции в статусе «Ожидает отправки на согласование поставщику» уже
-  // подсчитаны — остаётся только отправить их поставщику. Для такого набора
-  // показываем единственное действие и прячем «Создать задание».
+  // Действия зависят только от статуса выбранных позиций (за одну операцию
+  // можно выбрать позиции только одного статуса).
+  const allPending =
+    items.length > 0 &&
+    items.every((item) => itemStatus(item) === 'pending');
   const allSubmission =
     items.length > 0 &&
     items.every((item) => itemStatus(item) === 'awaiting_submission');
+  const allConfirmation =
+    items.length > 0 &&
+    items.every((item) => itemStatus(item) === 'awaiting_confirmation');
+  const allSupplierPartial =
+    allConfirmation && items.every((item) => item.supplier_partial === true);
 
   const submissionReady =
     allSubmission &&
@@ -700,20 +710,25 @@ function updateSelectionBar() {
     ? 'Перевести в статус «На согласовании»'
     : 'Доступно после подтверждения остатков по всем выбранным позициям';
 
-  $('status-group').hidden = !allSubmission;
+  confirmButton.hidden = !allSupplierPartial;
+  confirmButton.disabled = false;
+
+  returnButton.hidden = !(allSubmission || allConfirmation);
+  returnButton.disabled = false;
+
+  $('status-group').hidden = !(allSubmission || allConfirmation);
 
   const movementReady =
-    items.length > 0 && items.every((item) => isMovementEligible(item));
+    allPending && items.every((item) => isMovementEligible(item));
   const documentsGroup = $('documents-group');
-  // Создать задание можно только для позиций, ещё не отправленных поставщику.
-  if (documentsGroup) documentsGroup.hidden = allSubmission;
+  // Создать задание можно только для позиций «Ожидает обработки».
+  if (documentsGroup) documentsGroup.hidden = !allPending;
 
   if (magicLinkButton) {
     magicLinkButton.disabled = !movementReady;
     magicLinkButton.title = movementReady
       ? 'Сформировать задание на перемещение для выбранных позиций и передать логисту'
-      : 'Среди выбранных позиций есть уже включённые в задание или ' +
-        'отправленные на согласование';
+      : 'Среди выбранных позиций есть уже включённые в задание';
   }
 
   let hint = '';
@@ -726,14 +741,21 @@ function updateSelectionBar() {
       hint = missingCount
         ? 'По части позиций не подтверждён остаток — ' +
           'откройте задание и внесите результаты подсчёта.'
-        : 'Остатки подтверждены. Отправьте позиции на согласование поставщику.';
+        : 'Остатки подтверждены. Отправьте позиции на согласование поставщику ' +
+          'или верните их в продажу.';
+    } else if (allConfirmation) {
+      hint = allSupplierPartial
+        ? 'Поставщик согласовал меньше 70 % запрошенного объёма. ' +
+          'Подтвердите включение в СОВ или верните позиции в продажу.'
+        : 'Позиции ожидают подтверждения. Верните их в продажу, ' +
+          'если возврат не нужен.';
     } else if (underReviewItems.length) {
       hint = 'Позиции уже находятся на согласовании у поставщика.';
     } else if (stockCheckItems.length) {
       hint =
         'Задание сформировано. Откройте карточку в колонке «Задание на перемещение», ' +
         'чтобы внести результаты, скачать или отправить бланк.';
-    } else {
+    } else if (allPending) {
       hint =
         'Нажмите «Создать задание» — сформируется задание на перемещение ' +
         'в буферную зону для выбранных позиций.';
@@ -742,6 +764,84 @@ function updateSelectionBar() {
 
   $('selection-hint').textContent = hint;
   $('selection-hint').hidden = !hint;
+}
+
+// Подтверждение включения в СОВ для позиций, которые поставщик согласовал
+// меньше чем на 70 % (awaiting_confirmation, причина supplier_partial).
+async function confirmSov() {
+  const items = [...state.selected.values()];
+  if (
+    !items.length ||
+    items.some((item) => itemStatus(item) !== 'awaiting_confirmation')
+  ) {
+    showError('Выберите позиции, ожидающие подтверждения');
+    return;
+  }
+
+  setLoading(true);
+  hideError();
+
+  try {
+    await fetchJson('/api/cabinet/return-request-items/confirm-sov', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        facility_id: Number(state.facilityId),
+        employee_name: state.employee,
+        item_ids: items.map((item) => Number(item.return_request_item_id)),
+      }),
+    });
+
+    state.selected.clear();
+    await refreshCabinetFilters();
+    await refresh();
+    showToast('Задание на возврат товара сформировано');
+  } catch (error) {
+    showError(error.message || 'Не удалось подтвердить включение в СОВ');
+  } finally {
+    setLoading(false);
+  }
+}
+
+// Возврат выбранных позиций в продажу (awaiting_submission и
+// awaiting_confirmation). После действия — стандартный тост.
+async function returnToSale() {
+  const items = [...state.selected.values()];
+  if (
+    !items.length ||
+    items.some(
+      (item) =>
+        itemStatus(item) !== 'awaiting_submission' &&
+        itemStatus(item) !== 'awaiting_confirmation'
+    )
+  ) {
+    showError('Выберите позиции, ожидающие отправки или подтверждения');
+    return;
+  }
+
+  setLoading(true);
+  hideError();
+
+  try {
+    await fetchJson('/api/cabinet/return-request-items/return-to-sale', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        facility_id: Number(state.facilityId),
+        employee_name: state.employee,
+        batch_ids: items.map((item) => Number(item.batch_id)),
+      }),
+    });
+
+    state.selected.clear();
+    await refreshCabinetFilters();
+    await refresh();
+    showToast('Задание на возврат товара сформировано');
+  } catch (error) {
+    showError(error.message || 'Не удалось вернуть позиции в продажу');
+  } finally {
+    setLoading(false);
+  }
 }
 
 function findPageItem(id) {
@@ -1098,6 +1198,8 @@ function bindEvents() {
   });
 
   $('submit-approval').addEventListener('click', submitForApproval);
+  $('confirm-sov').addEventListener('click', confirmSov);
+  $('return-to-sale').addEventListener('click', returnToSale);
   $('magic-link').addEventListener('click', sendMagicLink);
 
   document.addEventListener('keydown', (event) => {

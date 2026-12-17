@@ -18,15 +18,19 @@
   color: #5d6f63;
 }
 
-.request-status-approved {
+.request-status-approved,
+.request-status-awaiting-sov,
+.request-status-completed {
   color: #3f6410;
 }
 
-.request-status-partial {
+.request-status-partial,
+.request-status-in-work {
   color: var(--orange-deep);
 }
 
-.request-status-rejected {
+.request-status-rejected,
+.request-status-cancelled {
   color: var(--red);
 }
 
@@ -393,11 +397,17 @@
   color: var(--muted);
 }
 
-.item-status.is-approved {
+.item-status.is-approved,
+.item-status.is-in-sov {
   color: #3f6410;
 }
 
-.item-status.is-rejected {
+.item-status.is-in-work {
+  color: var(--orange-deep);
+}
+
+.item-status.is-rejected,
+.item-status.is-cancelled {
   color: var(--red);
 }
 

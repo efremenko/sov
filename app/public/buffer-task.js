@@ -137,10 +137,6 @@ function lineMarkdownQty(line) {
   return 0;
 }
 
-function lineReason(line) {
-  return line.markdown_reason || '';
-}
-
 function initEditableLine(line) {
   if (
     line.fact_buffer_qty === null ||
@@ -155,12 +151,12 @@ function initEditableLine(line) {
   const markdown = Number(line.fact_markdown_qty);
   line.fact_markdown_qty =
     Number.isInteger(markdown) && markdown >= 0 ? markdown : 0;
-  if (typeof line.markdown_reason !== 'string') line.markdown_reason = '';
   if (typeof line.comment !== 'string') line.comment = '';
 }
 
-// Одна позиция считается подтверждённой, когда факты заполнены, уценка
-// обоснована, а превышение плана прокомментировано.
+// Одна позиция считается подтверждённой, когда факты заполнены, а любое
+// расхождение с планом (и излишек, и недостача) или уценка (У-01 > 0)
+// прокомментированы складом.
 function lineError(line, label) {
   const buffer = Number(line.fact_buffer_qty);
   const markdown = Number(line.fact_markdown_qty);
@@ -170,14 +166,13 @@ function lineError(line, label) {
   if (!Number.isInteger(markdown) || markdown < 0) {
     return `Заполните факт У-01: ${label}`;
   }
+  const planned = Number(line.planned_qty || 0);
+  const mismatch = buffer + markdown !== planned;
   if (
-    buffer + markdown > Number(line.planned_qty || 0) &&
+    (mismatch || markdown > 0) &&
     !String(line.comment || '').trim()
   ) {
-    return `Факт больше плана — заполните комментарий склада: ${label}`;
-  }
-  if (markdown > 0 && !String(line.markdown_reason || '').trim()) {
-    return `Укажите причину уценки: ${label}`;
+    return `Заполните комментарий склада: ${label}`;
   }
   return null;
 }
@@ -288,16 +283,18 @@ function makeTextarea(target, field, placeholder, className) {
 }
 
 function syncOverState(container, buffer, markdown, planned, area) {
-  const over =
-    (Number(buffer) || 0) + (Number(markdown) || 0) > (Number(planned) || 0);
-  if (container) container.classList.toggle('is-over', over);
+  const total = (Number(buffer) || 0) + (Number(markdown) || 0);
+  const mismatch = total !== (Number(planned) || 0);
+  const hasMarkdown = (Number(markdown) || 0) > 0;
+  const required = mismatch || hasMarkdown;
+  if (container) container.classList.toggle('is-over', total > (Number(planned) || 0));
   if (area) {
-    area.classList.toggle('is-required', over);
-    area.placeholder = over
-      ? 'Комментарий склада (обязательно: факт больше плана)'
+    area.classList.toggle('is-required', required);
+    area.placeholder = required
+      ? 'Комментарий склада (обязательно: факт не совпадает с планом или есть уценка)'
       : 'Комментарий склада (необязательно)';
   }
-  return over;
+  return required;
 }
 
 function metaRow(label, value) {
@@ -338,9 +335,6 @@ function renderSupplier(supplier, item, onChange) {
       metaRow('Факт в буфер (Б-02)', `${lineBufferQty(supplier)} шт.`),
       metaRow('Факт в уценку (У-01)', `${lineMarkdownQty(supplier)} шт.`)
     );
-    if (lineReason(supplier)) {
-      block.append(metaRow('Причина уценки', lineReason(supplier)));
-    }
     if (supplier.comment) {
       block.append(metaRow('Комментарий склада', supplier.comment));
     }
@@ -371,13 +365,6 @@ function renderSupplier(supplier, item, onChange) {
   markdownRow.append(markdown.wrap);
   block.append(markdownRow);
 
-  const reason = makeTextarea(
-    supplier,
-    'markdown_reason',
-    'Причина отправки в уценку (обязательно при У-01)'
-  );
-  block.append(reason);
-
   const comment = makeTextarea(
     supplier,
     'comment',
@@ -387,8 +374,6 @@ function renderSupplier(supplier, item, onChange) {
 
   const sync = () => {
     syncOverState(block, supplier.fact_buffer_qty, supplier.fact_markdown_qty, supplier.planned_qty, comment);
-    const reasonNeeded = (Number(supplier.fact_markdown_qty) || 0) > 0;
-    reason.classList.toggle('is-required', reasonNeeded);
   };
   buffer.input.addEventListener('input', sync);
   markdown.input.addEventListener('input', sync);
@@ -438,7 +423,6 @@ function renderItem(item) {
         metaRow('Факт в буфер (Б-02)', `${lineBufferQty(item)} шт.`),
         metaRow('Факт в уценку (У-01)', `${lineMarkdownQty(item)} шт.`)
       );
-      if (lineReason(item)) card.append(metaRow('Причина уценки', lineReason(item)));
       if (item.comment) card.append(metaRow('Комментарий склада', item.comment));
     }
   } else if (item.confirmed) {
@@ -458,8 +442,8 @@ function renderItem(item) {
           )
         );
     card.append(summary);
-    if (item.markdown_reason) {
-      card.append(metaRow('Причина уценки', item.markdown_reason));
+    if (item.comment) {
+      card.append(metaRow('Комментарий склада', item.comment));
     }
     card.append(createEl('span', 'confirm-badge', 'Позиция подтверждена'));
   } else {
@@ -491,11 +475,6 @@ function renderItem(item) {
       );
       markdownRow.append(markdown.wrap);
 
-      const reason = makeTextarea(
-        item,
-        'markdown_reason',
-        'Причина отправки в уценку (обязательно при У-01)'
-      );
       const comment = makeTextarea(
         item,
         'comment',
@@ -503,16 +482,12 @@ function renderItem(item) {
       );
       const sync = () => {
         syncOverState(card, item.fact_buffer_qty, item.fact_markdown_qty, item.planned_qty, comment);
-        reason.classList.toggle(
-          'is-required',
-          (Number(item.fact_markdown_qty) || 0) > 0
-        );
       };
       buffer.input.addEventListener('input', sync);
       markdown.input.addEventListener('input', sync);
       sync();
 
-      card.append(bufferRow, markdownRow, reason, comment, makePhotoButton());
+      card.append(bufferRow, markdownRow, comment, makePhotoButton());
       refreshTotal();
     }
   }
@@ -636,6 +611,16 @@ function renderTask() {
   const assigned = $('task-assigned');
   if (assigned) {
     assigned.textContent = state.task.assigned_staff_name || '—';
+  }
+  const operation = $('task-operation');
+  if (operation) operation.textContent = state.task.operation || '—';
+  const priority = $('task-priority');
+  if (priority) priority.textContent = state.task.priority || '—';
+  const due = $('task-due');
+  if (due) {
+    due.textContent = state.task.due_at
+      ? `до ${formatDate(state.task.due_at)}`
+      : '—';
   }
 
   renderAiSummary();
@@ -811,13 +796,11 @@ async function submit() {
               fact_markdown_qty: suppliers.length
                 ? itemFacts(item).markdown
                 : Number(item.fact_markdown_qty) || 0,
-              markdown_reason: item.markdown_reason || '',
               comment: item.comment || '',
               suppliers: suppliers.map((supplier) => ({
                 supplier_item_id: supplier.supplier_item_id,
                 fact_buffer_qty: Number(supplier.fact_buffer_qty) || 0,
                 fact_markdown_qty: Number(supplier.fact_markdown_qty) || 0,
-                markdown_reason: supplier.markdown_reason || '',
                 comment: supplier.comment || '',
               })),
             };

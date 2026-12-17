@@ -148,6 +148,15 @@
     q('movement-detail-assigned').textContent =
       movement.assigned_staff_name || '—';
 
+    const operation = q('movement-detail-operation');
+    if (operation) operation.textContent = movement.operation || '—';
+    const due = q('movement-detail-due');
+    if (due) due.textContent = movement.due_at
+      ? `до ${formatDate(movement.due_at)}`
+      : '—';
+    const priority = q('movement-detail-priority');
+    if (priority) priority.textContent = movement.priority || '—';
+
     // Срок действия ссылки показываем, только пока задание ожидает подсчёта:
     // у завершённого задания ссылка уже не актуальна.
     const expiresRow = q('movement-detail-expires-row');
@@ -354,22 +363,17 @@
     return area;
   }
 
-  function syncOverState(row, buffer, markdown, planned, commentArea, reasonArea) {
+  function syncOverState(row, buffer, markdown, planned, commentArea) {
     const total = (Number(buffer) || 0) + (Number(markdown) || 0);
+    const mismatch = total !== (Number(planned) || 0);
+    const hasMarkdown = (Number(markdown) || 0) > 0;
     const over = total > (Number(planned) || 0);
     if (row) row.classList.toggle('is-over', over);
     if (commentArea) {
-      commentArea.classList.toggle('is-required', over);
-      commentArea.placeholder = over
-        ? 'Комментарий обязателен: факт больше плана'
+      commentArea.classList.toggle('is-required', mismatch || hasMarkdown);
+      commentArea.placeholder = mismatch || hasMarkdown
+        ? 'Комментарий обязателен: факт не совпадает с планом или есть уценка'
         : 'Комментарий склада';
-    }
-    if (reasonArea) {
-      reasonArea.classList.toggle('is-required', (Number(markdown) || 0) > 0);
-      reasonArea.placeholder =
-        (Number(markdown) || 0) > 0
-          ? 'Причина уценки (обязательно)'
-          : 'Причина уценки (при У-01)';
     }
     return over;
   }
@@ -475,11 +479,6 @@
   function rowMarkdownQty(row) {
     const line = row.supplier || row.item;
     return lineField(line, 'fact_markdown_qty') || 0;
-  }
-
-  function rowReason(row) {
-    const line = row.supplier || row.item;
-    return line.markdown_reason || '';
   }
 
   // Итог найденного по строке — сумма буфера и уценки.
@@ -769,7 +768,7 @@
     );
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    ['Место хранения', 'План, шт.', 'Факт Б-02, шт.', 'Факт У-01, шт.', 'Причина уценки', 'Комментарий склада'].forEach(
+    ['Место отбора', 'План, шт.', 'Факт Б-02, шт.', 'Факт У-01, шт.', 'Комментарий склада'].forEach(
       (label, index) => {
         const th = document.createElement('th');
         th.textContent = label;
@@ -807,7 +806,6 @@
         if (lineField(line, 'fact_markdown_qty') === null) {
           line.fact_markdown_qty = 0;
         }
-        if (typeof line.markdown_reason !== 'string') line.markdown_reason = '';
         if (typeof line.comment !== 'string') line.comment = '';
 
         const bufferInput = document.createElement('input');
@@ -832,12 +830,6 @@
           `Факт в уценку У-01: ${block.name}, ${locationTitle(item)}`
         );
 
-        const reasonArea = document.createElement('textarea');
-        reasonArea.rows = 2;
-        reasonArea.maxLength = 2000;
-        reasonArea.className = 'movement-reason-input';
-        reasonArea.value = line.markdown_reason || '';
-
         const area = makeSupplierComment(line);
 
         const sync = () => {
@@ -852,16 +844,12 @@
             line.fact_buffer_qty,
             line.fact_markdown_qty,
             rowPlannedQty(row),
-            area,
-            reasonArea
+            area
           );
           refresh();
         };
         bufferInput.addEventListener('input', sync);
         markdownInput.addEventListener('input', sync);
-        reasonArea.addEventListener('input', () => {
-          line.markdown_reason = reasonArea.value;
-        });
         area.addEventListener('input', () => {
           refresh();
         });
@@ -870,14 +858,12 @@
           line.fact_buffer_qty,
           line.fact_markdown_qty,
           rowPlannedQty(row),
-          area,
-          reasonArea
+          area
         );
 
         tr.append(
           detailCell(bufferInput, 'num'),
           detailCell(markdownInput, 'num'),
-          detailCell(reasonArea),
           detailCell(area)
         );
       } else {
@@ -886,7 +872,6 @@
         tr.append(
           detailCell(buffer === null ? '—' : formatNumber(buffer), 'num'),
           detailCell(formatNumber(markdown), 'num'),
-          detailCell(rowReason(row) || '—'),
           detailCell((supplier ? supplier.comment : item.comment) || '—')
         );
       }
@@ -901,7 +886,7 @@
     const footRow = document.createElement('tr');
     const labelCell = detailCell('Итого по партии');
     labelCell.className = 'movement-total-label';
-    labelCell.colSpan = 2;
+    labelCell.colSpan = 1;
     const planTotalCell = detailCell('—', 'num movement-total-plan');
     const bufferTotalCell = detailCell('—', 'num movement-total-buffer');
     const markdownTotalCell = detailCell('—', 'num movement-total-markdown');
@@ -1328,7 +1313,6 @@
 
           const bufferInput = row.querySelector('.movement-buffer-input');
           const markdownInput = row.querySelector('.movement-markdown-input');
-          const reasonArea = row.querySelector('.movement-reason-input');
           const area = row.querySelector('.movement-comment-input');
           const supplierItemId = row.dataset.supplierItemId;
 
@@ -1344,7 +1328,6 @@
           if (markdownInput) {
             line.fact_markdown_qty = parseQtyInput(markdownInput);
           }
-          if (reasonArea) line.markdown_reason = reasonArea.value;
           if (area) line.comment = area.value;
         });
       });
@@ -1356,8 +1339,8 @@
 
   // Итоговое количество к возврату, которое сотрудник уточнил в карточках с
   // расхождением, отправляем вместе с завершением подсчёта.
-  // Проверка строки задания: два факта заполнены, превышение плана
-  // прокомментировано, уценка обоснована.
+  // Проверка строки задания: два факта заполнены; любое расхождение с планом
+  // (и излишек, и недостача) и уценка (У-01 > 0) требуют комментария склада.
   function lineValidationError(line, label) {
     const buffer = Number(line.fact_buffer_qty);
     const markdown = Number(line.fact_markdown_qty);
@@ -1367,14 +1350,13 @@
     if (!Number.isInteger(markdown) || markdown < 0) {
       return `Заполните факт У-01: ${label}`;
     }
+    const planned = Number(line.planned_qty || 0);
+    const mismatch = buffer + markdown !== planned;
     if (
-      buffer + markdown > Number(line.planned_qty || 0) &&
+      (mismatch || markdown > 0) &&
       !String(line.comment || '').trim()
     ) {
-      return `Факт больше плана — заполните комментарий склада: ${label}`;
-    }
-    if (markdown > 0 && !String(line.markdown_reason || '').trim()) {
-      return `Укажите причину уценки: ${label}`;
+      return `Заполните комментарий склада: ${label}`;
     }
     return null;
   }
@@ -1421,13 +1403,11 @@
                       sum + (Number(supplier.fact_markdown_qty) || 0),
                     0
                   ),
-                  markdown_reason: item.markdown_reason || '',
                   comment: item.comment || '',
                   suppliers: suppliers.map((supplier) => ({
                     supplier_item_id: supplier.supplier_item_id,
                     fact_buffer_qty: Number(supplier.fact_buffer_qty) || 0,
                     fact_markdown_qty: Number(supplier.fact_markdown_qty) || 0,
-                    markdown_reason: supplier.markdown_reason || '',
                     comment: supplier.comment || '',
                   })),
                 };
@@ -1436,7 +1416,6 @@
                 item_id: item.item_id,
                 fact_buffer_qty: Number(item.fact_buffer_qty) || 0,
                 fact_markdown_qty: Number(item.fact_markdown_qty) || 0,
-                markdown_reason: item.markdown_reason || '',
                 comment: item.comment || '',
                 suppliers: [],
               };

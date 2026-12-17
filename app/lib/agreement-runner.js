@@ -8,6 +8,7 @@ const {
 } = require('./agreement-rules');
 const { buildAgreementCalculation } = require('./agreement-calc');
 const { buildAgreementPdf } = require('./agreement-pdf');
+const { recalculateReturnRequestStatuses } = require('./return-request-status');
 
 const DEFAULT_AGREEMENTS_DIR = path.join(__dirname, '..', 'storage', 'agreements');
 
@@ -256,6 +257,13 @@ async function createAgreementForGroup(pool, group, options) {
     }
 
     await completeBatches(client, items);
+
+    // Позиции вошли в СОВ — статусы их заявок пересчитываются:
+    // заявка без оставшихся согласованных позиций становится «Завершена».
+    await recalculateReturnRequestStatuses(
+      client,
+      items.map((item) => item.request_id)
+    );
 
     await client.query('COMMIT');
 

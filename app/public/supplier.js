@@ -11,17 +11,19 @@ const SHIPPING_LABELS = {
 };
 
 const REQUEST_STATUS_LABELS = {
-  pending: 'Ожидает согласования',
-  approved: 'Согласована',
-  partially_approved: 'Частично согласована',
-  rejected: 'Отклонена',
+  pending: 'Ожидает решения поставщика',
+  in_work_retailer: 'В работе у ритейлера',
+  awaiting_sov: 'Ожидает СОВ',
+  completed: 'Завершена',
+  cancelled: 'Отменена',
 };
 
 const REQUEST_STATUS_CLASS = {
   pending: 'request-status-pending',
-  approved: 'request-status-approved',
-  partially_approved: 'request-status-partial',
-  rejected: 'request-status-rejected',
+  in_work_retailer: 'request-status-in-work',
+  awaiting_sov: 'request-status-awaiting-sov',
+  completed: 'request-status-completed',
+  cancelled: 'request-status-cancelled',
 };
 
 const DECISION_LABELS = {
@@ -455,7 +457,7 @@ function renderRows(data) {
   if (!state.items.length) {
     const row = document.createElement('tr');
     const empty = cell('По выбранным фильтрам заявок не найдено', 'empty');
-    empty.colSpan = 8;
+    empty.colSpan = 7;
     row.append(empty);
     body.append(row);
   } else {
@@ -482,23 +484,6 @@ function renderRows(data) {
         item.deadline_at ? 'deadline-date' : 'muted',
         item.deadline_at ? formatDate(item.deadline_at) : '—'
       );
-
-      // Документ (СОВ) — отдельным столбцом.
-      const agreement = document.createDocumentFragment();
-      if (item.agreement_number && item.agreement_pdf_url) {
-        const badge = window.createAgreementBadge
-          ? window.createAgreementBadge(
-              item.agreement_pdf_url,
-              item.agreement_number,
-              item.agreement_date
-            )
-          : null;
-        if (badge) {
-          badge.addEventListener('click', (event) => event.stopPropagation());
-          agreement.append(badge);
-        }
-      }
-      if (!agreement.childNodes.length) agreement.append(document.createTextNode('—'));
 
       // Магазин-инициатор — как на дашборде: адрес заголовком, код подписью.
       const store = document.createDocumentFragment();
@@ -536,7 +521,6 @@ function renderRows(data) {
         cell(volume, 'num'),
         cell(formatPlainMoney(amount), 'num cell-amount'),
         cell(deadline, 'num deadline-cell'),
-        cell(agreement, 'agreement-col'),
         cell(requestStatusBadge(item.status))
       );
 
@@ -620,7 +604,10 @@ function renderAgreements(data) {
       const documentCell = document.createDocumentFragment();
       if (item.pdf_url) {
         const link = createEl('a', 'agreement-link', 'Открыть PDF');
-        link.href = item.pdf_url;
+        // Открываем PDF во встроенном просмотрщике новой вкладки.
+        const inlineUrl = new URL(item.pdf_url, window.location.origin);
+        inlineUrl.searchParams.set('disposition', 'inline');
+        link.href = inlineUrl.toString();
         link.target = '_blank';
         link.rel = 'noopener';
         documentCell.append(link);
@@ -821,7 +808,7 @@ function buildReasonRow(item) {
   row.hidden = true;
 
   const td = document.createElement('td');
-  td.colSpan = 9;
+  td.colSpan = 10;
 
   const wrap = createEl('div', 'reason-fields');
 
@@ -957,7 +944,7 @@ function buildQtyCommentRow(item) {
   row.dataset.itemId = String(item.id);
 
   const td = document.createElement('td');
-  td.colSpan = 9;
+  td.colSpan = 10;
 
   const wrap = createEl('div', 'qty-comment-fields');
   const field = document.createElement('label');
@@ -1160,7 +1147,7 @@ function renderDetailRows() {
   if (!state.activeItems.length) {
     const row = document.createElement('tr');
     const empty = detailCell('В заявке нет позиций', 'empty');
-    empty.colSpan = 9;
+    empty.colSpan = 10;
     row.append(empty);
     body.append(row);
     return;
@@ -1254,6 +1241,14 @@ function renderDetailRows() {
       detailCell(formatPlainMoney(item.unit_price), 'num'),
       detailCell(formatNumber(item.qty), 'num qty-cell'),
       detailCell(createQtyCell(item, pending), 'num qty-cell cell-approved'),
+      detailCell(
+        createEl(
+          'span',
+          `item-status ${itemStatusClass(item)}`,
+          detailItemStatusLabel(item)
+        ),
+        'status-cell'
+      ),
       detailCell(buildCommentCell(item, pending), 'comment-cell')
     );
 
@@ -1271,6 +1266,46 @@ function renderDetailRows() {
 // Комментарий к позиции: причина отказа с текстом либо причина изменения
 // количества. В режиме согласования причина отказа вводится в форме под
 // строкой, поэтому здесь показываем только уже сохранённые значения.
+// Подпись статуса позиции в составе заявки. Источник — статус партии
+// (batch_status) после решения поставщика; пока решения нет — ожидает.
+function detailItemStatusLabel(item) {
+  if (!item || !item.decision) return 'Ожидает решения поставщика';
+  if (item.item_status_label) return item.item_status_label;
+  switch (item.batch_status) {
+    case 'awaiting_confirmation':
+      return 'В работе у ритейлера';
+    case 'supplier_approved':
+    case 'agreed_in_sov':
+      return 'Ожидает включения в СОВ';
+    case 'processing_completed':
+      return 'Включено в СОВ';
+    case 'supplier_rejected':
+      return 'Отклонено поставщиком';
+    case 'returned_to_sale':
+      return 'Отменено (возвращена в продажу)';
+    default:
+      return item.decision === 'rejected'
+        ? 'Отклонено поставщиком'
+        : 'Ожидает включения в СОВ';
+  }
+}
+
+function itemStatusClass(item) {
+  if (!item || !item.decision) return 'is-pending';
+  switch (item.batch_status) {
+    case 'awaiting_confirmation':
+      return 'is-in-work';
+    case 'processing_completed':
+      return 'is-in-sov';
+    case 'supplier_rejected':
+      return 'is-rejected';
+    case 'returned_to_sale':
+      return 'is-cancelled';
+    default:
+      return 'is-approved';
+  }
+}
+
 function buildCommentCell(item, pending) {
   const wrap = document.createDocumentFragment();
   const rejected = item.decision === 'rejected';
@@ -1518,7 +1553,7 @@ function formatRequestAmountLine(request) {
   const final = Number(
     request.final_amount === undefined ? planned : request.final_amount
   ) || 0;
-  return `${formatPlainMoney(final)} (из ${formatPlainMoney(planned)} по плану)`;
+  return `${formatPlainMoney(final)} ₽ (из ${formatPlainMoney(planned)} ₽ по плану)`;
 }
 
 async function openRequest(id) {
@@ -1556,7 +1591,7 @@ async function openRequest(id) {
     (() => {
       const row = document.createElement('tr');
       const cellNode = detailCell('Загрузка…', 'empty');
-      cellNode.colSpan = 9;
+      cellNode.colSpan = 10;
       row.append(cellNode);
       return row;
     })()

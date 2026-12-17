@@ -3,29 +3,37 @@
 // что и Drawer портала поставщика.
 (function () {
   const REQUEST_STATUS_LABELS = {
-    pending: 'Ожидает согласования',
-    approved: 'Согласована',
-    partially_approved: 'Частично согласована',
-    rejected: 'Отклонена',
+    pending: 'Ожидает решения поставщика',
+    in_work_retailer: 'В работе у ритейлера',
+    awaiting_sov: 'Ожидает СОВ',
+    completed: 'Завершена',
+    cancelled: 'Отменена',
   };
 
   const REQUEST_STATUS_CLASS = {
     pending: 'request-status-pending',
-    approved: 'request-status-approved',
-    partially_approved: 'request-status-partial',
-    rejected: 'request-status-rejected',
+    in_work_retailer: 'request-status-in-work',
+    awaiting_sov: 'request-status-awaiting-sov',
+    completed: 'request-status-completed',
+    cancelled: 'request-status-cancelled',
   };
 
   const ITEM_STATUS_LABELS = {
-    pending: 'Ожидает решения',
-    approved: 'Согласовано',
-    rejected: 'Отклонено',
+    pending: 'Ожидает решения поставщика',
+    in_work: 'В работе у ритейлера',
+    awaiting_sov: 'Ожидает включения в СОВ',
+    in_sov: 'Включено в СОВ',
+    rejected: 'Отклонено поставщиком',
+    cancelled: 'Отменено (возвращена в продажу)',
   };
 
   const ITEM_STATUS_CLASS = {
     pending: 'is-pending',
-    approved: 'is-approved',
+    in_work: 'is-in-work',
+    awaiting_sov: 'is-approved',
+    in_sov: 'is-in-sov',
     rejected: 'is-rejected',
+    cancelled: 'is-cancelled',
   };
 
   const numberFormat = new Intl.NumberFormat('ru-RU');
@@ -93,9 +101,27 @@
   }
 
   function itemStatusKey(item) {
-    return item.decision === 'approved' || item.decision === 'rejected'
-      ? item.decision
-      : 'pending';
+    if (!item || !item.decision) return 'pending';
+    switch (item.batch_status) {
+      case 'awaiting_confirmation':
+        return 'in_work';
+      case 'supplier_approved':
+      case 'agreed_in_sov':
+        return 'awaiting_sov';
+      case 'processing_completed':
+        return 'in_sov';
+      case 'supplier_rejected':
+        return 'rejected';
+      case 'returned_to_sale':
+        return 'cancelled';
+      default:
+        return item.decision === 'rejected' ? 'rejected' : 'awaiting_sov';
+    }
+  }
+
+  function itemStatusLabel(item) {
+    if (item && item.item_status_label) return item.item_status_label;
+    return ITEM_STATUS_LABELS[itemStatusKey(item)];
   }
 
   function requestDateText(request) {
@@ -136,8 +162,18 @@
       return;
     }
 
-    const deadline = new Date();
-    deadline.setDate(deadline.getDate() + 1);
+    let deadline = request.deadline_at ? new Date(request.deadline_at) : null;
+    if (!deadline || Number.isNaN(deadline.getTime())) {
+      deadline = request.auto_approve_at ? new Date(request.auto_approve_at) : null;
+      if (deadline && !Number.isNaN(deadline.getTime())) {
+        deadline.setDate(deadline.getDate() - 1);
+      }
+    }
+    if (!deadline || Number.isNaN(deadline.getTime())) {
+      notice.hidden = true;
+      notice.textContent = '';
+      return;
+    }
 
     notice.hidden = false;
     notice.textContent =
@@ -263,7 +299,7 @@
         createEl(
           'span',
           `item-status ${ITEM_STATUS_CLASS[statusKey]}`,
-          ITEM_STATUS_LABELS[statusKey]
+          itemStatusLabel(item)
         ),
         'status-cell'
       )
