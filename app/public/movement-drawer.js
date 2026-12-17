@@ -471,8 +471,12 @@
 
   // Подтверждённое ИИ количество по строке: у строки поставщика это остаток,
   // распределённый по этой поставке, у позиции без разбивки — по позиции.
+  // Страховка: ИИ не может подтвердить больше, чем факт в буфер (Б-02).
   function rowVerifiedQty(row) {
-    return lineField(row.supplier || row.item, 'verified_qty');
+    const verified = lineField(row.supplier || row.item, 'verified_qty');
+    if (verified === null || verified === undefined) return null;
+    const factB02 = rowBufferQty(row) || 0;
+    return Math.min(verified, Math.max(0, factB02));
   }
 
   // Строка расходится с выводом ИИ: подтверждено меньше факта либо у позиции
