@@ -85,7 +85,8 @@ function stripSupplierPrefixes(text) {
 
 // Комментарий склада для ИИ: без префиксов поставщиков. Если по поставщикам
 // есть отдельные комментарии, склеиваем их без имён; иначе берём общий
-// комментарий позиции и снимаем возможные префиксы.
+// комментарий позиции. Системную подсказку `note` не подставляем: если
+// сотрудник склада не оставил комментарий, уходит пустая строка.
 function cleanWarehouseComment(line) {
   const supplierComments = [];
   for (const supplier of line.suppliers || []) {
@@ -93,7 +94,17 @@ function cleanWarehouseComment(line) {
     if (text && !supplierComments.includes(text)) supplierComments.push(text);
   }
   if (supplierComments.length) return supplierComments.join('; ');
-  return stripSupplierPrefixes(line.warehouse_comment || line.note || '');
+  return stripSupplierPrefixes(line.warehouse_comment || '');
+}
+
+// Фактическое количество с фолбэком на старые суммарные поля
+// (warehouse_actual_qty/actual_qty), если раздельные факты ещё не заполнены.
+function factQty(primary, fallbacks) {
+  if (primary !== null && primary !== undefined) return Number(primary) || 0;
+  for (const value of fallbacks) {
+    if (value !== null && value !== undefined) return Number(value) || 0;
+  }
+  return 0;
 }
 
 function buildDispatchPayload(movement, callbackUrl) {
@@ -109,11 +120,12 @@ function buildDispatchPayload(movement, callbackUrl) {
       name: line.product_name,
       location_name: line.location_name || line.location_code || '',
       planned_qty: Number(line.plan_qty) || 0,
-      actual_qty:
-        line.warehouse_actual_qty === null ||
-        line.warehouse_actual_qty === undefined
-          ? Number(line.plan_qty) || 0
-          : Number(line.warehouse_actual_qty),
+      // Факт раздельно: перемещено в буфер возврата (Б-02) и в уценку (У-01).
+      fact_b02: factQty(line.fact_buffer_qty, [
+        line.warehouse_actual_qty,
+        line.plan_qty,
+      ]),
+      fact_u01: factQty(line.fact_markdown_qty, []),
       comment: cleanWarehouseComment(line),
       // Расшифровка по поставщикам: агент может указать, у кого именно
       // недостача, а не только «позиция № 3».
@@ -122,10 +134,11 @@ function buildDispatchPayload(movement, callbackUrl) {
         supplier_name: supplier.name,
         supply_numbers: supplier.supply_numbers || '',
         planned_qty: Number(supplier.planned_qty) || 0,
-        actual_qty:
-          supplier.actual_qty === null || supplier.actual_qty === undefined
-            ? Number(supplier.planned_qty) || 0
-            : Number(supplier.actual_qty),
+        fact_b02: factQty(supplier.fact_buffer_qty, [
+          supplier.actual_qty,
+          supplier.planned_qty,
+        ]),
+        fact_u01: factQty(supplier.fact_markdown_qty, []),
         comment: supplier.comment || '',
       })),
     })),

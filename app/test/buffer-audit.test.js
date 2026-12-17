@@ -51,6 +51,8 @@ test('исходящий контракт: маппинг внутренних �
         product_name: 'Смеситель с фильтром',
         location_name: 'Торговый зал · зона А-3',
         plan_qty: 10,
+        fact_buffer_qty: 8,
+        fact_markdown_qty: 1,
         warehouse_actual_qty: 9,
         warehouse_comment: 'Повреждена коробка',
         note: 'Проверить упаковку',
@@ -87,13 +89,15 @@ test('исходящий контракт: маппинг внутренних �
     name: 'Смеситель с фильтром',
     location_name: 'Торговый зал · зона А-3',
     planned_qty: 10,
-    actual_qty: 9,
+    fact_b02: 8,
+    fact_u01: 1,
     comment: 'Повреждена коробка',
     suppliers: [],
   });
 
-  // Факт не введён — в контракт идёт плановое количество.
-  assert.equal(payload.items[1].actual_qty, 5);
+  // Факт не введён — в контракт идёт плановое количество, уценки нет.
+  assert.equal(payload.items[1].fact_b02, 5);
+  assert.equal(payload.items[1].fact_u01, 0);
   assert.equal(payload.items[1].comment, '');
   // Нет человекочитаемого названия места — поле пустое.
   assert.equal(payload.items[1].location_name, '');
@@ -111,6 +115,8 @@ test('исходящий контракт: разбивка по поставщ�
         product_name: 'Окно ПВХ 1450×1300 мм',
         plan_qty: 6,
         location_code: 'ТЗ-01',
+        fact_buffer_qty: 4,
+        fact_markdown_qty: 1,
         warehouse_actual_qty: 5,
         warehouse_comment: '',
         suppliers: [
@@ -119,6 +125,8 @@ test('исходящий контракт: разбивка по поставщ�
             name: 'ООО «АкваТерм»',
             supply_numbers: 'П-00403',
             planned_qty: 4,
+            fact_buffer_qty: 2,
+            fact_markdown_qty: 1,
             actual_qty: 3,
             comment: 'Одна упаковка повреждена',
           },
@@ -151,14 +159,21 @@ test('исходящий контракт: разбивка по поставщ�
     supplier_name: 'ООО «АкваТерм»',
     supply_numbers: 'П-00403',
     planned_qty: 4,
-    actual_qty: 3,
+    fact_b02: 2,
+    fact_u01: 1,
     comment: 'Одна упаковка повреждена',
   });
-  // Сумма факта по поставщикам равна факту позиции.
+  // Факты по поставщикам суммируются в факты позиции.
   assert.equal(
-    suppliers.reduce((sum, s) => sum + s.actual_qty, 0),
-    payload.items[0].actual_qty
+    suppliers.reduce((sum, s) => sum + s.fact_b02, 0),
+    payload.items[0].fact_b02
   );
+  assert.equal(
+    suppliers.reduce((sum, s) => sum + s.fact_u01, 0),
+    payload.items[0].fact_u01
+  );
+  assert.equal(payload.items[0].fact_b02, 4);
+  assert.equal(payload.items[0].fact_u01, 1);
   // Человекочитаемое название места берётся из location_name, иначе из кода.
   assert.equal(payload.items[0].location_name, 'ТЗ-01');
 });
@@ -334,8 +349,34 @@ test('исходящий контракт: ручное завершение с�
 
   // Нет названия магазина — в контракт идёт код точки.
   assert.equal(payload.store_name, 'ST-007');
-  assert.equal(payload.items[0].actual_qty, 0);
+  assert.equal(payload.items[0].fact_b02, 0);
+  assert.equal(payload.items[0].fact_u01, 0);
   assert.equal(payload.items[0].comment, 'Не нашли на месте');
+});
+
+test('исходящий контракт: системная подсказка note не подставляется в comment', () => {
+  const movement = {
+    id: 93,
+    number: 'ПЗ-000093',
+    facility_code: 'ST-007',
+    lines: [
+      {
+        id: 801,
+        sku: 'HRA-007',
+        product_name: 'Стеллаж 4 полки',
+        location_name: 'Торговый зал · зона А-1',
+        plan_qty: 3,
+        fact_buffer_qty: 3,
+        fact_markdown_qty: 0,
+        // Комментарий склада пуст, note — системная подсказка для витрины.
+        warehouse_comment: null,
+        note: 'Проверить комплектность и упаковку',
+      },
+    ],
+  };
+
+  const payload = buildDispatchPayload(movement, 'https://example.test/cb');
+  assert.equal(payload.items[0].comment, '');
 });
 
 test('исходящий контракт: пустое задание даёт пустой массив позиций', () => {

@@ -52,7 +52,8 @@ function buildAnalysis(task) {
 
   const itemsAnalysis = items.map((item) => {
     const planned = Number(item.planned_qty) || 0;
-    const actual = Number(item.actual_qty) || 0;
+    const actual =
+      (Number(item.fact_b02) || 0) + (Number(item.fact_u01) || 0);
     const mismatch = planned !== actual;
 
     if (mismatch) {
