@@ -23,6 +23,7 @@ const {
 const {
   loadMovementBatchStats,
   computeMovementBatchStatuses,
+  batchReturnableQty,
   applyMovementBatchStatuses,
   syncMovementBatchCounts,
   applyMovementBatchOverrides,
@@ -3334,6 +3335,7 @@ async function loadMovementForCard(movementId) {
         total_planned_qty: stat ? stat.totalPlannedQty : 0,
         total_actual_qty: stat ? stat.totalActualQty : 0,
         total_verified_qty: stat ? stat.totalVerifiedQty : 0,
+        qty_to_return: batchReturnableQty(stat),
       };
     });
   } else {
@@ -3935,7 +3937,9 @@ app.post(
 
         let qty;
         if (mode === 'actual') {
-          qty = stat.totalActualQty;
+          // «Принять факт» — количество к возврату по Б-02 (при проверке ИИ —
+          // подтверждённое), а не весь найденный объём вместе с уценкой.
+          qty = batchReturnableQty(stat);
         } else if (mode === 'planned') {
           qty = stat.totalPlannedQty;
         } else {

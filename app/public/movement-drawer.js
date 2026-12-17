@@ -7,6 +7,24 @@
     expired: 'Срок ссылки истёк',
   };
 
+  // Статусы партии, по которым сотрудник ещё не принял решение: для них в
+  // карточке показывается панель быстрого подтверждения. Терминальные и уже
+  // отправленные поставщику статусы (under_review, supplier_*, agreed_in_sov,
+  // returned_to_sale, processing_completed) решение не предлагают.
+  const BATCH_DECIDABLE_STATUSES = new Set([
+    'pending',
+    'stock_check',
+    'awaiting_confirmation',
+    'awaiting_submission',
+  ]);
+
+  // Партия без строки статуса считается «Ожидает обработки».
+  function batchAwaitingDecision(meta) {
+    if (!meta) return false;
+    if (meta.status === null || meta.status === undefined) return true;
+    return BATCH_DECIDABLE_STATUSES.has(meta.status);
+  }
+
   const numberFormat = new Intl.NumberFormat('ru-RU');
   const dateFormat = new Intl.DateTimeFormat('ru-RU', {
     day: '2-digit',
@@ -564,14 +582,22 @@
       0,
       Math.trunc(Number(meta.total_planned_qty) || 0)
     );
-    const actual = Math.max(0, Math.trunc(Number(meta.total_actual_qty) || 0));
-    const allowedActual = Math.min(actual, planned);
+    // Количество к возврату: подтверждённое ИИ (или факт Б-02) в пределах
+    // факта в буфере и планового остатка. Бэкенд отдаёт его в qty_to_return;
+    // при отсутствии поля (устаревший ответ) — прежнее поведение.
+    const returnable = Number.isFinite(Number(meta.qty_to_return))
+      ? Math.max(0, Math.trunc(Number(meta.qty_to_return)))
+      : Math.min(
+          planned,
+          Math.max(0, Math.trunc(Number(meta.total_actual_qty) || 0))
+        );
+    const allowedActual = Math.min(returnable, planned);
 
     // Комментарий сотрудника — общий для всех действий по партии.
     const commentArea = makeEmployeeComment();
 
-    // Если фактический остаток не меньше плана (например, при излишке),
-    // отдельного выбора нет — подтверждаем плановый остаток.
+    // Если количество к возврату не меньше плана (например, все позиции
+    // ушли в буфер), отдельного выбора нет — подтверждаем плановый остаток.
     if (allowedActual >= planned) {
       const planButton = createEl(
         'button',
@@ -991,14 +1017,10 @@
       });
     }
 
-    // Панель быстрого подтверждения для партии, которую логист прислал с
-    // расхождением: показываем в режиме просмотра внизу карточки партии.
-    if (
-      !editable &&
-      block.batchId &&
-      block.meta &&
-      block.meta.status === 'awaiting_confirmation'
-    ) {
+    // Панель быстрого подтверждения для партии, которая ещё ждёт решения
+    // сотрудника: показываем в режиме просмотра внизу карточки партии, в том
+    // числе у задания со статусом «Завершено».
+    if (!editable && block.batchId && batchAwaitingDecision(block.meta)) {
       const quick = createEl('div', 'movement-block-quick');
       quick.append(batchActions(block.meta, block.batchId));
       section.append(quick);

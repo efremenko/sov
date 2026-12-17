@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   aggregateMovementBatchStats,
   computeMovementBatchStatuses,
+  batchReturnableQty,
 } = require('../lib/movement-batch-stats');
 
 test('итоги по партии суммируются по всем локациям задания', () => {
@@ -195,4 +196,72 @@ test('устаревшие задания без разбивки по пост�
     computeMovementBatchStatuses(stats).get(9),
     'awaiting_submission'
   );
+});
+
+test('количество к возврату — Б-02 (или подтверждённое ИИ) в пределах плана', () => {
+  // Весь факт ушёл в уценку, в буфер (Б-02) ничего — к возврату 0.
+  const markdownOnly = aggregateMovementBatchStats(
+    [
+      {
+        id: 1,
+        batch_ids: [7],
+        plan_qty: 4,
+        fact_buffer_qty: 0,
+        fact_markdown_qty: 3,
+      },
+    ],
+    []
+  );
+  assert.equal(batchReturnableQty(markdownOnly.get(7)), 0);
+
+  // Подтверждено ИИ меньше буфера — берём подтверждённое значение.
+  const verifiedLower = aggregateMovementBatchStats(
+    [
+      {
+        id: 1,
+        batch_ids: [7],
+        plan_qty: 5,
+        fact_buffer_qty: 3,
+        fact_markdown_qty: 0,
+        verified_qty: 2,
+      },
+    ],
+    []
+  );
+  assert.equal(batchReturnableQty(verifiedLower.get(7)), 2);
+
+  // Подтверждено ИИ больше буфера — ограничиваем фактом Б-02.
+  const verifiedHigher = aggregateMovementBatchStats(
+    [
+      {
+        id: 1,
+        batch_ids: [7],
+        plan_qty: 5,
+        fact_buffer_qty: 3,
+        fact_markdown_qty: 0,
+        verified_qty: 8,
+      },
+    ],
+    []
+  );
+  assert.equal(batchReturnableQty(verifiedHigher.get(7)), 3);
+
+  // Больше планового остатка партии заявить нельзя.
+  const overPlan = aggregateMovementBatchStats(
+    [
+      {
+        id: 1,
+        batch_ids: [7],
+        plan_qty: 2,
+        fact_buffer_qty: 5,
+        fact_markdown_qty: 0,
+      },
+    ],
+    []
+  );
+  assert.equal(batchReturnableQty(overPlan.get(7)), 2);
+
+  // Партии нет в расчёте.
+  assert.equal(batchReturnableQty(null), 0);
+  assert.equal(batchReturnableQty(undefined), 0);
 });

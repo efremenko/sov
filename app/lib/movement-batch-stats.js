@@ -305,6 +305,19 @@ function computeMovementBatchStatuses(stats, doubtItemIds) {
   return statuses;
 }
 
+// Количество к возврату поставщику по партии: подтверждённое ИИ (или факт
+// Б-02, если проверки не было), но не больше факта в буфере (Б-02) и не
+// больше планового остатка партии. Именно это число подставляется в быстрое
+// решение сотрудника и пишется в batch_count.
+function batchReturnableQty(stat) {
+  if (!stat) return 0;
+  return Math.min(
+    Math.max(0, toInt(stat.totalPlannedQty)),
+    Math.max(0, toInt(stat.totalBufferQty)),
+    Math.max(0, toInt(stat.totalVerifiedQty))
+  );
+}
+
 async function applyMovementBatchStatuses(
   queryable,
   stats,
@@ -469,6 +482,7 @@ module.exports = {
   aggregateMovementBatchStats,
   loadMovementBatchStats,
   computeMovementBatchStatuses,
+  batchReturnableQty,
   applyMovementBatchStatuses,
   syncMovementBatchCounts,
   applyMovementBatchOverrides,
