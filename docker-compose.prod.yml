@@ -89,6 +89,8 @@ services:
       DEMO_BASIC_AUTH_HASH: ${DEMO_BASIC_AUTH_HASH:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Статика сайта документации (docs.tefremenko.ru), собирается в CI.
+      - ./docs-site/dist:/srv/docs:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

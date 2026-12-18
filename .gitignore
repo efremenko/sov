@@ -7,3 +7,8 @@ backup*.sql
 
 # Сгенерированные PDF соглашений (СОВ) и прочие артефакты рантайма.
 app/storage/
+
+# Сайт документации VitePress: зависимости и артефакты сборки.
+docs-site/node_modules/
+docs-site/dist/
+docs-site/.vitepress/cache/

@@ -37,3 +37,17 @@ www.{$APP_DOMAIN} {
 
 	reverse_proxy app:3000
 }
+
+# Проектная документация (VitePress): статика из ./docs-site/dist.
+# Поддомен docs.<домен>, строгий запрет индексации на уровне заголовка.
+docs.{$APP_DOMAIN} {
+	encode gzip
+
+	root * /srv/docs
+
+	# Запрет индексации поисковыми системами (robots.txt и мета-теги дублируют это).
+	header X-Robots-Tag "noindex, nofollow, noarchive"
+
+	try_files {path} {path}.html {path}/index.html
+	file_server
+}

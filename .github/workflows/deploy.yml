@@ -18,6 +18,47 @@ jobs:
     name: Deploy to Masterhost VPS
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ------------------------------------------------------------------
+      # Сайт проектной документации (VitePress) собирается здесь, в CI:
+      # на самом VPS Node.js может отсутствовать, а собранная статика
+      # затем копируется на сервер и раздаётся Caddy как docs.<домен>.
+      # ------------------------------------------------------------------
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: Build documentation site
+        working-directory: docs-site
+        run: |
+          npm ci
+          npm run build
+
+      - name: Clean remote docs directory
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script_stop: true
+          script: |
+            rm -rf /opt/sov/docs-site/dist
+            mkdir -p /opt/sov/docs-site/dist
+
+      - name: Upload documentation site
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: root
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: "docs-site/dist"
+          target: "/opt/sov"
+
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.0
         with:
