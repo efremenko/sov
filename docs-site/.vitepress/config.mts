@@ -43,7 +43,7 @@ export default withMermaid(
             { text: 'Архитектурный обзор (C4 Model)', link: '/arch-c4' },
             { text: 'Модель данных (ERD)', link: '/arch-data-model' },
             { text: 'Sequence Diagram (ключевые потоки)', link: '/arch-sequence' },
-            { text: 'Спецификация интеграций (API & Webhooks)', link: '/arch-contracts' },
+            { text: 'Интеграционный контракт (ИИ-контролёр)', link: '/arch-contracts' },
             { text: 'Архитектурные решения (ADR)', link: '/arch-adr' },
             { text: 'NFR и отказоустойчивость', link: '/arch-nfr' }
           ]

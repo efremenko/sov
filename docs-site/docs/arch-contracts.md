@@ -1,191 +1,181 @@
-# Спецификация интеграций (API & Webhooks)
+# Интеграционный контракт: Система «СОВ» ↔ Внешний ИИ-контролёр
 
-> Интеграционные контракты между системой «СОВ» и внешним ИИ-контролёром (n8n + LLM
-> Gateway). Материал основан на фактической реализации: `app/lib/buffer-audit-agent.js`,
-> `app/server.js`, `app/lib/movement-batch-stats.js`, миграциях `db/init/022_buffer_audit.sql`,
-> `025_movement_suppliers.sql`, `039_buffer_audit_decoded_comment.sql`, `.env.example`
-> и `Caddyfile`.
+> Межсистемный интеграционный контракт между системой «СОВ» и внешним
+> ИИ-контролёром расхождений (n8n + LLM Gateway). Документ описывает топологию
+> взаимодействия, безопасность, форматы сообщений и политику идемпотентности.
+> Взаимодействие реализуется через архитектурный паттерн **Integration Adapter /
+> Anti-Corruption Layer (ACL)**: внешний контур не имеет прямого доступа к БД и
+> доменным сервисам системы «СОВ».
 
-## 1. Обзор интеграции и Anti-Corruption Layer (ACL)
+| Параметр контракта | Значение |
+|---|---|
+| **Стороны** | Система «СОВ» (Backend API) ↔ Внешний ИИ-контролёр (n8n + LLM Gateway) |
+| **Паттерн интеграции** | Integration Adapter / Anti-Corruption Layer (ACL) |
+| **Топология** | Асинхронный Dispatch задания + асинхронный Callback с результатом |
+| **Транспорт и формат** | HTTPS, `application/json`, UTF-8 |
+| **Аутентификация** | Заголовок `X-Webhook-Secret` в исходящем и входящем запросах |
+| **Версия контракта** | 1.0 |
 
-### 1.1. Назначение `BufferAuditAgentAdapter`
+## 1. Топология взаимодействия
 
-`BufferAuditAgentAdapter` реализован фабрикой `createBufferAuditAdapter({ pool, logger, env, fetchImpl })`
-в `app/lib/buffer-audit-agent.js`. Это **Anti-Corruption Layer** между доменной моделью
-«СОВ» и внешним воркфлоу n8n:
+### 1.1. Участники и зоны ответственности
 
-- **Исходящий поток**: адаптер собирает снимок задания из таблиц `return_movement`,
-  `return_movement_item`, `return_movement_item_supplier`, `facility` и преобразует его
-  во внешний JSON (`buildDispatchPayload`). Внутренние таблицы и их колонки не знают
-  о формате n8n.
-- **Входящий поток**: callback разбирается и валидируется (`parseCallbackPayload`),
-  затем маппится обратно на реальные колонки БД и бизнес-статусы (`handleAuditCallback`).
-- **Изоляция сбоев**: ошибки отправки в n8n логируются и не прерывают процесс логиста
-  (отправка выполняется в фоне, «выстрелил и забыл»).
-- **Санитизация данных**: адаптер очищает комментарий склада от префиксов поставщиков
-  и не передаёт системную подсказку `note`, обрезает длину текстовых полей callback.
-
-::: info Границы ответственности
-Внешний контур не пишет в БД напрямую и не получает доступ к доменным таблицам.
-Единственная точка входа для результатов ИИ — `POST /api/integrations/buffer-audit/callback`,
-единственная точка выхода — webhook n8n, заданный переменной `BUFFER_AGENT_WEBHOOK_URL`.
-:::
-
-### 1.2. Сводная таблица эндпоинтов
-
-| Направление | Метод + URL / путь | Формат | Механизм авторизации | Таймауты / Retry-политика |
-|---|---|---|---|---|
-| **Backend → n8n** (диспатч задания) | `POST {$BUFFER_AGENT_WEBHOOK_URL}` (пример из `.env.example`: `https://your-n8n.cloud/webhook/buffer-audit`) | `application/json` | Заголовок `X-Webhook-Secret: {$BUFFER_AGENT_SECRET}` | Явных таймаутов, `AbortController` и автоматических повторов в коде нет; используется `globalThis.fetch` без `signal`. Вызов фоновый, результат не блокирует ответ логисту |
-| **n8n → Backend** (callback с результатами) | `POST {APP_BASE_URL}/api/integrations/buffer-audit/callback`; на сервере маршрут `POST /api/integrations/buffer-audit/callback` | `application/json` (лимит тела `512kb`) | Заголовок `X-Webhook-Secret`, сравнение с `BUFFER_AGENT_SECRET` через `safeEqual` (`crypto.timingSafeEqual`) | Явных таймаутов и встроенного retry нет. Повторная доставка безопасна: идемпотентность по `return_movement.audit_at` |
-| **Триггер диспатча** (публичный Magic Link) | `POST /api/public/buffer-tasks/:token/submit` | `application/json` | Одноразовый токен в пути (`token`, 32 случайных байта `base64url`, срок 72 ч) | После `COMMIT` вызывается фоновый `dispatchBufferMovement(movement.id)`; ошибки агента не влияют на ответ |
-| **Триггер диспатча** (кабинет) | `POST /api/cabinet/movements/:id/recheck` | `application/json` | На уровне Express отдельной авторизации нет; в production маршрут закрыт demo Basic Auth Caddy (если включён) | Ручной повтор отправки; в продакшене дополнительно защищён обратным прокси. Автоматических повторов внутри нет |
-| **Смежный контур Magic Link** (не участвует в обмене с n8n) | `GET /api/public/buffer-tasks/:token`, `POST /api/public/buffer-tasks/:token/submit` | `application/json` | Токен в пути | Проверка срока и статуса ссылки в `assertBufferTaskUsable`; истёкшая ссылка → `410 LINK_EXPIRED` |
-
-::: warning Важно про `callback_url`
-`callbackUrl` вычисляется один раз при создании адаптера:
-`${(APP_BASE_URL || '').replace(/\/+$/, '')}/api/integrations/buffer-audit/callback`.
-Если `APP_BASE_URL` не задан, получится относительный путь
-`/api/integrations/buffer-audit/callback`, непригодный для внешнего n8n. Для реального
-цикла нужен публичный `APP_BASE_URL` (в production — `https://sov.tefremenko.ru`).
-:::
-
-## 2. Авторизация и безопасность взаимодействия
-
-### 2.1. Общий секрет `X-Webhook-Secret`
-
-| Направление | Где формируется / проверяется | Поведение в коде |
+| Участник | Ответственность | Границы доступа |
 |---|---|---|
-| Исходящий запрос в n8n | `createBufferAuditAdapter`: `const secret = env.BUFFER_AGENT_SECRET || ''` | В `fetchImpl` передаётся заголовок `'X-Webhook-Secret': secret` вместе с `'Content-Type': 'application/json'` |
-| Входящий callback | `app.post('/api/integrations/buffer-audit/callback')` в `app/server.js` | `expected = process.env.BUFFER_AGENT_SECRET || ''`, `provided = req.headers['x-webhook-secret']`. Если `!expected` или `!safeEqual(provided, expected)` — `401` с кодом `INVALID_SECRET` |
+| **Система «СОВ»** | Формирует минимально необходимый обезличенный контекст задания, отправляет dispatch, принимает callback, валидирует результат и применяет его в доменном ядре | Владеет доменными данными и транзакциями; не делегирует внешнему контуру расчёт финансовых документов и выпуск СОВ |
+| **Integration Adapter / ACL** | Преобразует доменную модель в исходящий JSON и обратно, очищает комментарии от служебных префиксов, изолирует сбои внешнего сервиса | Единственная точка обмена с внешним контуром |
+| **Внешний ИИ-контролёр** (n8n + LLM Gateway) | Принимает задание, оркестрирует промпты и вызовы LLM, формирует структурированный результат по позициям и доставляет callback | Не имеет доступа к БД, внутренним API и доменным правилам системы «СОВ» |
 
-Имя заголовка в HTTP регистронезависимо; Express приводит имена заголовков к нижнему
-регистру, поэтому проверка идёт по `req.headers['x-webhook-secret']`. Один и тот же
-секрет `BUFFER_AGENT_SECRET` должен быть настроен и в приложении, и в workflow n8n.
+### 1.2. Схема взаимодействия
 
-::: warning Пустой секрет
-Если `BUFFER_AGENT_WEBHOOK_URL` задан, а `BUFFER_AGENT_SECRET` пуст, адаптер отправит
-пустой заголовок `X-Webhook-Secret`, а входящий callback будет отклонять **любые**
-запросы с `401 INVALID_SECRET`, пока секрет не задан. Пока `BUFFER_AGENT_WEBHOOK_URL`
-не задан, отправка пропускается (`{ ok: false, skipped: true }`) с предупреждением в лог.
-:::
-
-### 2.2. Защита от timing-атак
-
-В коде используется не HMAC-подпись, а сравнение общего секрета постоянного времени:
-
-```js
-// app/lib/buffer-audit-agent.js
-function safeEqual(a, b) {
-  const left = Buffer.from(String(a ?? ''), 'utf8');
-  const right = Buffer.from(String(b ?? ''), 'utf8');
-  if (left.length !== right.length) return false;
-  return crypto.timingSafeEqual(left, right);
-}
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SOV as Система «СОВ»: Backend API + Integration Adapter / ACL
+    participant AI as Внешний ИИ-контролёр: n8n + LLM Gateway
+    Note over SOV,AI: Асинхронный Dispatch + Callback
+    SOV->>AI: POST /webhook/buffer-audit, X-Webhook-Secret
+    AI-->>SOV: 2xx Accepted: задание принято в обработку
+    Note over AI: Асинхронный ИИ-аудит: сверка плана,<br/>факта Б-02/У-01 и комментариев склада
+    AI->>SOV: POST /api/webhooks/buffer-audit/callback, X-Webhook-Secret
+    SOV-->>AI: 200 OK: результат применён
+    Note over SOV,AI: Повторная доставка callback → 200 OK alreadyProcessed=true
 ```
 
-- Применяется Node.js `crypto.timingSafeEqual` (аналог `hmac.compare_digest` в Python),
-  не `===`; предварительное сравнение длины исключает исключение `RangeError` и утечку
-  по длине.
-- HMAC-подписи тела, nonce, timestamp и отдельного заголовка с датой в коде **нет**.
+### 1.3. Гарантии доставки
 
-### 2.3. Дополнительные меры защиты и проверки сущности
+- **Dispatch.** Система «СОВ» сначала транзакционно сохраняет фактические данные
+  склада, затем асинхронно отправляет задание внешнему контролёру. Ответ сотруднику
+  склада не ожидает ответа ИИ-контролёра. Сетевая ошибка, таймаут или не-2xx ответ
+  внешнего сервиса логируются и не отменяют сохранённые факты.
+- **Повторный dispatch.** Повторная отправка задания выполняется по явному действию
+  сотрудника и использует тот же `task_id`. Внешний оркестратор обязан обрабатывать
+  повторный dispatch идемпотентно: не создавать дубликат проверки и не перезаписывать
+  уже применённый результат.
+- **Callback.** Ответственность за доставку результата лежит на внешнем
+  оркестраторе; допускается повторная доставка (семантика at-least-once). Система
+  «СОВ» обеспечивает идемпотентное применение результата по `task_id`.
+- **Асинхронность результата.** Исходящий webhook не возвращает результат аудита:
+  он лишь подтверждает приём задания. Результат приходит отдельным callback-запросом.
 
-- **Лимит тела запроса**: `app.use(express.json({ limit: '512kb' }))` — слишком большое
-  тело отклоняется Express (`413`).
-- **Проверка существования задания**: в транзакции `SELECT … FROM return_movement WHERE id = $1 FOR UPDATE`;
-  если строки нет — `404 «Задание не найдено»`.
-- **Проверка готовности задания**: если `completed_at IS NULL` (логист ещё не внёс факт),
-  callback возвращает `409 NOT_SUBMITTED` и не применяет изменения.
-- **Идемпотентность**: при заполненном `audit_at` повторный callback возвращает `200`
-  без изменений (подробно — в разделе 5).
-- **Внешний периметр**: в `Caddyfile` маршрут `/api/integrations/buffer-audit/callback`
-  исключён из demo Basic Auth (`not path … /api/integrations/buffer-audit/callback`),
-  поэтому единственная защита на уровне приложения для него — `X-Webhook-Secret`.
-- **Что НЕ проверяется в callback**: Magic Link-токен, `expires_at`, `task_status`
-  (`pending` / `completed` / `expired`) и `completed_manually`. Эти проверки относятся
-  к публичным Magic Link-маршрутам (`assertBufferTaskUsable`, `/submit`), а не к обмену
-  с ИИ-агентом.
+## 2. Безопасность
 
-::: info Токен задания и срок жизни
-Magic Link-токен генерируется как `crypto.randomBytes(32).toString('base64url')`,
-срок по умолчанию — `DEFAULT_EXPIRY_HOURS = 72` часа. В AI-callback токен не передаётся
-и не проверяется — корреляция идёт только по `task_id` (`return_movement.id`).
-:::
+### 2.1. Аутентификация по `X-Webhook-Secret`
 
-## 3. Исходящий контракт: диспатч задания на ИИ-аудит (Backend → n8n)
+Оба направления взаимодействия аутентифицируются общим секретом в заголовке
+`X-Webhook-Secret`. Секрет должен быть непустым, иметь высокую энтропию, храниться
+в защищённом хранилище секретов на обеих сторонах и подлежать ротации.
+
+| Направление | Заголовок | Проверка | Действие при ошибке |
+|---|---|---|---|
+| Система «СОВ» → внешний контролёр (dispatch) | `X-Webhook-Secret: <shared-secret>` | Внешний контролёр проверяет секрет до обработки тела запроса | `401 Unauthorized` |
+| Внешний контролёр → система «СОВ» (callback) | `X-Webhook-Secret: <shared-secret>` | Система «СОВ» сравнивает секрет постоянного времени до разбора и применения тела | `401 Unauthorized`, код `INVALID_SECRET` |
+
+Требования к передаче секрета:
+
+- заголовок обязателен в каждом запросе; пустой секрет или его отсутствие
+  отклоняются;
+- сравнение выполняется способом, устойчивым к атакам по времени;
+- секрет передаётся только по HTTPS (TLS 1.2+), не помещается в URL, тело запроса
+  или журналы;
+- имена HTTP-заголовков регистронезависимы.
+
+### 2.2. Защита от повторного воспроизведения
+
+- **Идемпотентность callback.** Ключом идемпотентности является `task_id`.
+  Успешное применение результата фиксируется в доменном ядре как завершённый аудит
+  задания. Повторная доставка callback с тем же `task_id` не изменяет состояние и
+  возвращает `200 OK` с `alreadyProcessed: true`.
+- **Сериализация конкурентных доставок.** Одновременные callback-запросы по одному
+  `task_id` обрабатываются последовательно на уровне задания: применяется только
+  первый успешный запрос, остальные получают идемпотентный ответ.
+- **Проверки до идемпотентности.** Аутентификация (`401`) и валидация формата
+  (`422`) выполняются до проверки признака завершённого аудита. Поэтому повторный запрос с
+  неверным секретом или невалидным телом не маскируется под идемпотентный `200`.
+- **Повторный dispatch.** Внешний оркестратор рассматривает `task_id` как ключ
+  идемпотентности задания: повторный dispatch не должен создавать параллельную
+  проверку или повторно применять результат.
+- **Ограничение версии 1.0.** Контракт использует общий секрет и идемпотентность
+  на уровне приложения. Электронные подписи тела (HMAC), временные метки и nonce
+  не входят в версию 1.0 и могут быть добавлены в следующей мажорной версии
+  контракта.
+
+### 2.3. Дополнительные ограничения
+
+- **Формат и размер тела.** Принимается только `application/json`; максимальный
+  размер тела запроса — 512 КБ. Тело большего размера отклоняется до бизнес-обработки.
+- **Строгая схема.** JSON Schema для обоих направлений использует
+  `additionalProperties: false`: неизвестные поля отклоняются, а не игнорируются.
+- **Минимизация данных.** Во внешний контур передаётся только контекст, необходимый
+  для аудита расхождений: идентификаторы, артикулы, наименования, место отбора,
+  плановые и фактические количества, комментарии и ссылка на callback. Персональные
+  данные сотрудников и внутренние служебные поля не передаются.
+- **Санитизация комментариев.** Комментарий склада очищается от служебных префиксов
+  поставщиков; системные подсказки интерфейса в контекст ИИ не попадают.
+- **Ограничение длины текстов.** `summary_for_mtz` — не более 8000 символов;
+  `note` и `decoded_comment` — не более 4000 символов каждое.
+
+## 3. Контракт исходящего запроса (Dispatch)
 
 ### 3.1. HTTP-запрос
 
-Метод: `POST`. URL: значение `BUFFER_AGENT_WEBHOOK_URL`. Выполняется из
-`dispatchTaskForAudit(movement)` после `loadMovementForDispatch(movementId)`.
+Система «СОВ» отправляет задание на аудит методом `POST` на путь
+`/webhook/buffer-audit` базового URL внешнего оркестратора.
 
 ```http
 POST /webhook/buffer-audit HTTP/1.1
-Host: your-n8n.cloud
+Host: ai-orchestrator.example
 Content-Type: application/json
-X-Webhook-Secret: <BUFFER_AGENT_SECRET>
-
-{ ...JSON-тело из примера ниже... }
+X-Webhook-Secret: <shared-secret>
 ```
 
-Ожидаемый ответ n8n: любой `2xx` (`response.ok === true`). n8n должен быстро принять
-задание и отправить результат отдельным асинхронным запросом на `callback_url`.
+Ожидаемый ответ внешнего оркестратора — любой код `2xx`: задание принято в
+асинхронную обработку. Результат аудита в ответе не возвращается. При не-2xx ответе,
+сетевой ошибке или таймауте система «СОВ» фиксирует ошибку в журнале, не отменяет
+сохранённые факты склада и допускает повторный dispatch по явному действию
+сотрудника.
 
-### 3.2. Поля payload
+### 3.2. Поля исходящего сообщения
 
-#### Верхний уровень
-
-| Путь к полю | Тип данных | Обязательность | Описание бизнес-смысла / источник |
+| Поле | Тип | Обязательность | Назначение |
 |---|---|---|---|
-| `task_id` | целое число / строка с цифрами (`return_movement.id`, bigint) | обязательно | Идентификатор задания на перемещение в буфер; используется для корреляции callback |
-| `task_number` | строка | обязательно | Человекочитаемый номер задания (`return_movement.number`), например `ПЗ-20261214-000001` |
-| `store_name` | строка | обязательно | Название магазина (`facility.name`), при отсутствии — код точки (`facility.code`) |
-| `mtz_email` | строка | обязательно (может быть пустой) | Email сотрудника МТЗ для контракта. В `loadMovementForDispatch` сейчас выполняется `'' AS mtz_email`, поэтому фактически передаётся пустая строка |
-| `callback_url` | строка (URL) | обязательно | Адрес, на который n8n должен отправить результат: `{APP_BASE_URL}/api/integrations/buffer-audit/callback` |
-| `items` | массив объектов | обязательно | Позиции задания (`return_movement_item`), по строкам `line_no`; может быть пустым массивом |
+| `task_id` | целое число ≥ 1 или строка из цифр | обязательно | Идентификатор задания на перемещение в буфер; ключ корреляции и идемпотентности |
+| `task_number` | строка | обязательно | Человекочитаемый номер задания, например `ПЗ-20261214-000001` |
+| `store_name` | строка | обязательно | Наименование магазина-источника задания |
+| `callback_url` | строка, HTTPS URL | обязательно | Абсолютный адрес callback-интерфейса системы «СОВ» |
+| `items` | массив объектов | обязательно | Позиции задания; массив может быть пустым |
+| `items[].item_id` | целое число ≥ 1 или строка из цифр | обязательно | Идентификатор позиции задания; возвращается в `items_analysis[].item_id` |
+| `items[].sku` | строка | обязательно | Артикул товара |
+| `items[].name` | строка | обязательно | Наименование товара |
+| `items[].location_name` | строка | обязательно | Человекочитаемое место отбора (зона хранения) |
+| `items[].planned_qty` | целое число ≥ 0 | обязательно | Плановое количество по позиции |
+| `items[].fact_b02` | целое число ≥ 0 | обязательно | Фактически перемещено в буфер возврата (Б-02) |
+| `items[].fact_u01` | целое число ≥ 0 | обязательно | Фактически перемещено в зону уценки (У-01) |
+| `items[].comment` | строка | обязательно | Очищенный комментарий склада; может быть пустой строкой |
+| `items[].suppliers` | массив объектов | обязательно | Разбивка позиции по поставщикам; массив может быть пустым |
+| `items[].suppliers[].supplier_id` | целое число ≥ 1 или строка из цифр | обязательно | Идентификатор поставщика |
+| `items[].suppliers[].supplier_name` | строка | обязательно | Наименование поставщика |
+| `items[].suppliers[].supply_numbers` | строка | обязательно | Номера поставок через запятую; может быть пустой строкой |
+| `items[].suppliers[].planned_qty` | целое число ≥ 0 | обязательно | Плановое количество по поставщику |
+| `items[].suppliers[].fact_b02` | целое число ≥ 0 | обязательно | Факт Б-02 по поставщику |
+| `items[].suppliers[].fact_u01` | целое число ≥ 0 | обязательно | Факт У-01 по поставщику |
+| `items[].suppliers[].comment` | строка | обязательно | Комментарий склада по поставщику; может быть пустой строкой |
 
-#### Элемент `items[]`
-
-| Путь к полю | Тип данных | Обязательность | Описание бизнес-смысла / источник |
-|---|---|---|---|
-| `items[].item_id` | целое число / строка с цифрами (`return_movement_item.id`, bigint) | обязательно | Идентификатор позиции задания; возвращается агентом в `items_analysis[].item_id` |
-| `items[].sku` | строка | обязательно | Артикул товара (`return_movement_item.sku`) |
-| `items[].name` | строка | обязательно | Наименование товара (`product_name`) |
-| `items[].location_name` | строка | обязательно (может быть пустой) | Человекочитаемое место отбора (`location_name`, иначе `location_code`, иначе `''`): например, «Торговый зал · зона А-3» |
-| `items[].planned_qty` | целое число (≥ 0) | обязательно | План по позиции (`plan_qty`); в БД `plan_qty > 0`, но адаптер приводит `Number(...) || 0` |
-| `items[].fact_b02` | целое число (≥ 0) | обязательно | Фактически перемещено в буфер возврата (Б-02). Источник: `fact_buffer_qty`; если `null`/`undefined` — фолбэк на `warehouse_actual_qty`, затем на `plan_qty`; иначе `0` |
-| `items[].fact_u01` | целое число (≥ 0) | обязательно | Фактически перемещено в уценку (У-01). Источник: `fact_markdown_qty`, иначе `0` |
-| `items[].comment` | строка | обязательно (может быть пустой) | Очищенный комментарий склада для ИИ: без префиксов «ООО «…»:», без системной подсказки `note`. При наличии комментариев поставщиков склеиваются их уникальные тексты; иначе очищается `warehouse_comment`; пустой — `''` |
-| `items[].suppliers` | массив объектов | обязательно (может быть пустым) | Разбивка позиции по поставщикам (`return_movement_item_supplier`), отсортированная по `plan_qty DESC, supplier_name` |
-
-#### Элемент `items[].suppliers[]`
-
-| Путь к полю | Тип данных | Обязательность | Описание бизнес-смысла / источник |
-|---|---|---|---|
-| `suppliers[].supplier_id` | целое число / строка с цифрами (`supplier.id`, bigint) | обязательно | Идентификатор поставщика |
-| `suppliers[].supplier_name` | строка | обязательно | Наименование поставщика из снимка `supplier_name` |
-| `suppliers[].supply_numbers` | строка | обязательно | Номера поставок через запятую (`supply_numbers`), иначе `''` |
-| `suppliers[].planned_qty` | целое число (≥ 0) | обязательно | План по данному поставщику (`plan_qty` строки разбивки) |
-| `suppliers[].fact_b02` | целое число (≥ 0) | обязательно | Факт Б-02 по поставщику: `fact_buffer_qty` → `actual_qty` → `planned_qty` |
-| `suppliers[].fact_u01` | целое число (≥ 0) | обязательно | Факт У-01 по поставщику: `fact_markdown_qty`, иначе `0` |
-| `suppliers[].comment` | строка | обязательно (может быть пустой) | Комментарий склада именно по этому поставщику (`comment`, иначе `''`) |
-
-::: warning Суммарного `actual_qty` в контракте нет
-В исходящем payload фактические количества передаются раздельно: `fact_b02`
-(буфер возврата) и `fact_u01` (уценка). Внутренние поля `warehouse_actual_qty` /
-`actual_qty` используются только как фолбэк при формировании `fact_b02`, но в JSON
-не попадают.
+::: warning Раздельные фактические количества
+В контракте фактические количества передаются раздельно: `fact_b02` — буфер
+возврата, `fact_u01` — зона уценки. Агрегированного поля `actual_qty` в контракте
+нет: сумма фактических количеств по позиции должна вычисляться внешним
+контролёром как `fact_b02 + fact_u01`.
 :::
 
-### 3.3. Пример исходящего JSON
+### 3.3. Пример исходящего сообщения
 
 ```json
 {
   "task_id": 42,
   "task_number": "ПЗ-20261214-000001",
   "store_name": "«Сделай сам» — Новосибирск",
-  "mtz_email": "",
-  "callback_url": "https://sov.tefremenko.ru/api/integrations/buffer-audit/callback",
+  "callback_url": "https://api.sov.example/api/webhooks/buffer-audit/callback",
   "items": [
     {
       "item_id": 7,
@@ -242,42 +232,41 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
 }
 ```
 
-::: details JSON Schema (Outbound)
+::: details JSON Schema (Dispatch)
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sov.tefremenko.ru/schemas/buffer-audit-outbound.schema.json",
-  "title": "BufferAuditOutboundTask",
+  "$id": "https://api.sov.example/schemas/buffer-audit-dispatch-v1.schema.json",
+  "title": "BufferAuditDispatchV1",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "task_id",
     "task_number",
     "store_name",
-    "mtz_email",
     "callback_url",
     "items"
   ],
   "properties": {
     "task_id": {
       "$ref": "#/$defs/bigintId",
-      "description": "Идентификатор задания return_movement.id"
+      "description": "Идентификатор задания на перемещение в буфер"
     },
     "task_number": {
       "type": "string",
-      "description": "Номер задания return_movement.number"
+      "minLength": 1,
+      "description": "Человекочитаемый номер задания"
     },
     "store_name": {
       "type": "string",
-      "description": "Название магазина (facility.name || facility.code)"
-    },
-    "mtz_email": {
-      "type": "string",
-      "description": "Email МТЗ; в текущем loadMovementForDispatch всегда пустая строка"
+      "minLength": 1,
+      "description": "Наименование магазина-источника задания"
     },
     "callback_url": {
       "type": "string",
-      "description": "URL callback: {APP_BASE_URL}/api/integrations/buffer-audit/callback"
+      "format": "uri",
+      "pattern": "^https://",
+      "description": "Абсолютный HTTPS-адрес callback-интерфейса системы СОВ"
     },
     "items": {
       "type": "array",
@@ -307,13 +296,13 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
       ],
       "properties": {
         "item_id": { "$ref": "#/$defs/bigintId" },
-        "sku": { "type": "string" },
-        "name": { "type": "string" },
+        "sku": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
         "location_name": { "type": "string" },
         "planned_qty": { "type": "integer", "minimum": 0 },
         "fact_b02": { "type": "integer", "minimum": 0 },
         "fact_u01": { "type": "integer", "minimum": 0 },
-        "comment": { "type": "string" },
+        "comment": { "type": "string", "maxLength": 4000 },
         "suppliers": {
           "type": "array",
           "items": { "$ref": "#/$defs/supplier" }
@@ -334,12 +323,12 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
       ],
       "properties": {
         "supplier_id": { "$ref": "#/$defs/bigintId" },
-        "supplier_name": { "type": "string" },
+        "supplier_name": { "type": "string", "minLength": 1 },
         "supply_numbers": { "type": "string" },
         "planned_qty": { "type": "integer", "minimum": 0 },
         "fact_b02": { "type": "integer", "minimum": 0 },
         "fact_u01": { "type": "integer", "minimum": 0 },
-        "comment": { "type": "string" }
+        "comment": { "type": "string", "maxLength": 2000 }
       }
     }
   }
@@ -347,95 +336,42 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
 ```
 :::
 
-::: info bigint-идентификаторы
-В примерах и тестах `task_id`, `item_id`, `supplier_id` — целые числа. При чтении
-из PostgreSQL тип `bigint` может прийти в Node.js строкой; адаптер передаёт значение
-`id` как есть, а входящий парсер приводит `task_id` / `item_id` через `String(...)`
-и `Number(...)`. Схема допускает обе формы.
-:::
-
-### 3.4. Обработка ошибок при отправке
-
-`dispatchTaskForAudit` **никогда не выбрасывает исключение наружу**:
-
-| Ситуация | Поведение кода | Влияние на сабмит логиста |
-|---|---|---|
-| `BUFFER_AGENT_WEBHOOK_URL` пуст | `logger.warn(...)`, возврат `{ ok: false, skipped: true }` | Нет: данные уже сохранены в БД |
-| n8n недоступен / сетевая ошибка / исключение `fetch` | `logger.error(...)`, возврат `{ ok: false, error: error.message }` | Нет |
-| n8n вернул не-2xx (`4xx`, `5xx`) | `logger.error(...)`, возврат `{ ok: false, status: response.status }` | Нет |
-| Таймаут | Собственного таймаута в коде нет; ожидается поведение `globalThis.fetch` по умолчанию | Нет: запрос не блокирует ответ, так как вызов не ожидается (`await`) |
-
-Последовательность при сабмите факта (`POST /api/public/buffer-tasks/:token/submit`):
-
-1. Транзакция сохраняет факты, пересчитывает партии и фиксирует `completed_at`.
-2. После `COMMIT` вызывается `dispatchBufferMovement(movement.id)` без `await`.
-3. Клиент сразу получает `{ ok: true, movement_id, number }`. Ошибки n8n попадают
-   только в серверный лог (внутри `dispatchBufferMovement` — `.catch(console.error)`,
-   внутри адаптера — `logger.error`).
-
-**Повторная отправка вручную**: `POST /api/cabinet/movements/:id/recheck`:
-
-- `400 MANUAL_COMPLETION` — задание подсчитано вручную (`completed_manually = true`);
-- `404` — задание не найдено;
-- `409 NOT_COMPLETED` — ещё нет `completed_at`;
-- `409 ALREADY_AUDITED` — уже есть `audit_at`;
-- `503 AGENT_NOT_CONFIGURED` — пуст `BUFFER_AGENT_WEBHOOK_URL`;
-- иначе запускает `dispatchBufferMovement(id)` и отвечает `200 { ok: true, movement_id, number }`.
-
-::: tip Политика доставки
-Автоматических повторов и очереди доставки в коде нет. Ответственность за повторную
-отправку лежит на операторе (кнопка/эндпоинт `/recheck`) или на внешнем workflow n8n.
-Ручное завершение подсчёта (`POST /api/cabinet/movements/:id/complete`) диспатч агенту
-не выполняет.
-:::
-
-## 4. Входящий контракт: асинхронный callback с результатами аудита (n8n → Backend)
+## 4. Контракт входящего callback (результат аудита)
 
 ### 4.1. HTTP-запрос
 
-Метод и путь роута в коде: `app.post('/api/integrations/buffer-audit/callback', …)`.
-Полный URL берётся агентом из поля `callback_url` исходящего задания (генерируется
-из `APP_BASE_URL`). Обязательные заголовки:
+Внешний оркестратор отправляет результат аудита методом `POST` на путь
+`/api/webhooks/buffer-audit/callback` системы «СОВ». Полный URL берётся из поля
+`callback_url` исходящего задания. Обязательные заголовки:
 
 ```http
-POST /api/integrations/buffer-audit/callback HTTP/1.1
-Host: sov.tefremenko.ru
+POST /api/webhooks/buffer-audit/callback HTTP/1.1
+Host: api.sov.example
 Content-Type: application/json
-X-Webhook-Secret: <BUFFER_AGENT_SECRET>
-
-{ ...JSON-тело из примера ниже... }
+X-Webhook-Secret: <shared-secret>
 ```
 
-Ограничение размера тела — `512kb` (`express.json({ limit: '512kb' })`).
+### 4.2. Поля входящего сообщения
 
-### 4.2. Поля входящего JSON
-
-#### Верхний уровень
-
-| Путь к полю | Тип данных | Обязательность | Описание бизнес-смысла / маппинг в БД |
+| Поле | Тип | Обязательность | Назначение |
 |---|---|---|---|
-| `task_id` | целое положительное число или строка с цифрами | обязательно | Идентификатор задания `return_movement.id`; после `Number(taskId)` должен быть целым `> 0`, иначе `400 «Некорректный task_id»` |
-| `analysis` | объект | обязательно | Блок результата ИИ-аудита; отсутствие или не-объект/массив → `400 «Не передан блок analysis»` |
-| `analysis.has_discrepancies` | boolean | необязательно (по умолчанию `false`) | Привод к `Boolean`; пишется в `return_movement.has_discrepancies` |
-| `analysis.requires_manual_check` | boolean | необязательно (по умолчанию `false`) | Общий флаг ручной проверки; привод к `Boolean`; пишется в `return_movement.requires_manual_check` |
-| `analysis.summary_for_mtz` | строка или `null` | необязательно | Текстовое резюме для МТЗ; `String(...)` с обрезкой до **8000** символов; пишется в `return_movement.ai_summary`. Отсутствие → `null` |
-| `analysis.items_analysis` | массив объектов | необязательно | Результат по позициям; если не массив — трактуется как `[]`. Элементы описаны ниже |
+| `task_id` | целое число ≥ 1 или строка из цифр | обязательно | Идентификатор задания; ключ идемпотентности callback |
+| `analysis` | объект | обязательно | Блок результата ИИ-аудита |
+| `analysis.has_discrepancies` | boolean | обязательно | Признак наличия расхождений по заданию |
+| `analysis.requires_manual_check` | boolean | обязательно | Общий признак необходимости ручной проверки |
+| `analysis.summary_for_mtz` | строка или `null` | обязательно | Текстовое резюме для сотрудника МТЗ, не более 8000 символов |
+| `analysis.items_analysis` | массив объектов | обязательно | Результат по позициям задания; массив может быть пустым |
+| `analysis.items_analysis[].item_id` | целое число ≥ 1 или строка из цифр | обязательно | Идентификатор позиции задания |
+| `analysis.items_analysis[].sku` | строка или `null` | обязательно | Артикул товара для перекрёстной проверки |
+| `analysis.items_analysis[].verified_qty` | целое число ≥ 0 или `null` | обязательно | Рекомендованное подтверждённое количество к возврату (Б-02); `null` — подтверждение не меняется |
+| `analysis.items_analysis[].reason` | строка, enum | обязательно | Код причины расхождения; по умолчанию `none` |
+| `analysis.items_analysis[].requires_manual_check` | boolean | обязательно | Признак ручной проверки по позиции |
+| `analysis.items_analysis[].note` | строка или `null` | обязательно | Пояснение ИИ по позиции, не более 4000 символов |
+| `analysis.items_analysis[].decoded_comment` | строка или `null` | обязательно | Расшифровка комментария склада, не более 4000 символов |
 
-#### Элемент `analysis.items_analysis[]`
+#### Допустимые коды причины расхождения
 
-| Путь к полю | Тип данных | Обязательность | Описание бизнес-смысла / маппинг в БД |
-|---|---|---|---|
-| `item_id` | целое число или строка | обязательно | Идентификатор позиции `return_movement_item.id`; пустое значение → `400`. Если позиция не найдена в задании — элемент **молча пропускается** |
-| `sku` | строка или `null` | необязательно | Артикул из запроса; парсер сохраняет его в нормализованный объект, но в БД при применении callback **не записывается** |
-| `verified_qty` | целое число ≥ 0 или `null` | необязательно | Подтверждённое ИИ количество к возврату. Должно быть целым неотрицательным (иначе `400`). При `null`/отсутствии в БД остаётся прежнее значение (`COALESCE($2, verified_qty)`); `0` сохраняется как `0`. При числе — каскадно распределяется по `return_movement_item_supplier.verified_qty` |
-| `reason` | строка, enum | необязательно (по умолчанию `none`) | Код расхождения: `none`, `shortage`, `damaged_packaging`, `defect`, `typo_suspected`, `other`. Неизвестный код → `400`. Пишется в `return_movement_item.discrepancy_reason` |
-| `requires_manual_check` | boolean | необязательно (по умолчанию `false`) | Флаг ручной проверки по позиции. Итоговый `return_movement_item.requires_manual_check = Boolean(флаг) || reason === 'typo_suspected'` |
-| `note` | строка или `null` | необязательно | Пояснение ИИ по позиции; обрезка до **4000** символов; пишется в `return_movement_item.ai_note` |
-| `decoded_comment` | строка или `null` | необязательно | Расшифровка комментария склада (например, исправление раскладки клавиатуры); `trim()` и обрезка до **4000** символов; пустая строка → `null`; пишется в `return_movement_item.decoded_comment` |
-
-#### Коды расхождений `reason`
-
-| Код | Отображаемая метка (`REASON_LABELS`) |
+| Код `reason` | Отображаемая метка |
 |---|---|
 | `none` | Расхождений нет |
 | `shortage` | Недостача |
@@ -444,14 +380,7 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
 | `typo_suspected` | Похоже на опечатку |
 | `other` | Другое |
 
-::: warning Допустимые значения и пропуски
-`reason` проверяется по массиву `REASON_CODES`; неизвестный код отклоняется с `400`.
-Неизвестные `item_id` и лишние поля JSON не вызывают ошибку: неизвестные позиции
-пропускаются (`if (!row) continue`), а `analysis.items_analysis` может отсутствовать
-целиком (будет `[]`). Поле `sku` принимается, но не влияет на данные в БД.
-:::
-
-### 4.3. Пример входящего JSON (расхождение + верификация)
+### 4.3. Пример входящего сообщения
 
 ```json
 {
@@ -484,33 +413,32 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
 }
 ```
 
-::: details JSON Schema (Inbound Callback)
+::: details JSON Schema (Callback)
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sov.tefremenko.ru/schemas/buffer-audit-callback.schema.json",
-  "title": "BufferAuditCallback",
+  "$id": "https://api.sov.example/schemas/buffer-audit-callback-v1.schema.json",
+  "title": "BufferAuditCallbackV1",
   "type": "object",
+  "additionalProperties": false,
   "required": ["task_id", "analysis"],
   "properties": {
     "task_id": {
-      "oneOf": [
-        { "type": "integer", "minimum": 1 },
-        { "type": "string", "pattern": "^[0-9]+$" }
-      ],
-      "description": "return_movement.id; после Number() должен быть целым > 0"
+      "$ref": "#/$defs/bigintId",
+      "description": "Идентификатор задания; ключ идемпотентности callback"
     },
     "analysis": {
       "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "has_discrepancies",
+        "requires_manual_check",
+        "summary_for_mtz",
+        "items_analysis"
+      ],
       "properties": {
-        "has_discrepancies": {
-          "type": "boolean",
-          "default": false
-        },
-        "requires_manual_check": {
-          "type": "boolean",
-          "default": false
-        },
+        "has_discrepancies": { "type": "boolean" },
+        "requires_manual_check": { "type": "boolean" },
         "summary_for_mtz": {
           "type": ["string", "null"],
           "maxLength": 8000
@@ -523,21 +451,27 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
     }
   },
   "$defs": {
+    "bigintId": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "pattern": "^[0-9]+$" }
+      ]
+    },
     "item": {
       "type": "object",
-      "required": ["item_id"],
+      "additionalProperties": false,
+      "required": [
+        "item_id",
+        "sku",
+        "verified_qty",
+        "reason",
+        "requires_manual_check",
+        "note",
+        "decoded_comment"
+      ],
       "properties": {
-        "item_id": {
-          "oneOf": [
-            { "type": "integer", "minimum": 1 },
-            { "type": "string", "pattern": "^[0-9]+$" }
-          ],
-          "description": "return_movement_item.id"
-        },
-        "sku": {
-          "type": ["string", "null"],
-          "description": "Принимается парсером, в БД не записывается"
-        },
+        "item_id": { "$ref": "#/$defs/bigintId" },
+        "sku": { "type": ["string", "null"] },
         "verified_qty": {
           "type": ["integer", "null"],
           "minimum": 0
@@ -554,10 +488,7 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
           ],
           "default": "none"
         },
-        "requires_manual_check": {
-          "type": "boolean",
-          "default": false
-        },
+        "requires_manual_check": { "type": "boolean" },
         "note": {
           "type": ["string", "null"],
           "maxLength": 4000
@@ -573,101 +504,111 @@ X-Webhook-Secret: <BUFFER_AGENT_SECRET>
 ```
 :::
 
-### 4.4. Побочные эффекты применения callback
+### 4.4. Семантика применения результата
 
-При успешной обработке в одной транзакции выполняются:
+1. **Проверка предусловий.** Результат принимается только по существующему заданию,
+   по которому сотрудник склада уже внёс фактические данные. Задание с истёкшим или
+   отменённым жизненным циклом отклоняется с `410 Gone`.
+2. **Проверка состава позиций.** Все `item_id` из `items_analysis` должны быть
+   уникальными и принадлежать указанному заданию. Неизвестный или повторяющийся
+   идентификатор позиции приводит к `422 Unprocessable Entity`.
+3. **Обновление результата аудита.** По позиции фиксируются подтверждённое
+   количество `verified_qty`, причина расхождения `reason`, признак ручной проверки,
+   пояснение ИИ и расшифровка комментария. Признак ручной проверки устанавливается
+   также при `reason = typo_suspected`.
+4. **Распределение по поставщикам.** Если `verified_qty` задано числом, оно
+   распределяется по поставщикам позиции в порядке убывания планового количества:
+   сначала закрывается обязательство по наиболее крупной поставке, остаток
+   переходит к следующей. Сверх планового количества распределение не выполняется.
+   Если `verified_qty` противоречит факту Б-02 или плану, позиция помечается для
+   ручной проверки.
+5. **Пересчёт статусов партий.** Партия получает статус, требующий подтверждения
+   (`awaiting_confirmation`), если по ней выявлен излишек, нулевой суммарный факт
+   либо сомнение ИИ (`requires_manual_check` или `reason = typo_suspected`). В
+   остальных случаях партия переходит в статус ожидания отправки
+   (`awaiting_submission`).
+6. **Обновление задания.** Фиксируются резюме ИИ, признаки расхождений и ручной
+   проверки, а также маркер успешного завершения аудита. Все изменения выполняются
+   атомарно в одной транзакции; ответ `200 OK` возвращается только после фиксации
+   результата.
 
-1. **Обновление позиций** `return_movement_item`:
-   `verified_qty = COALESCE(присланное, текущее)`, `discrepancy_reason`, `ai_note`,
-   `decoded_comment`, `requires_manual_check`.
-2. **Распределение `verified_qty` по поставщикам**: при непустом `verified_qty`
-   `distributeVerifiedQty` обновляет `return_movement_item_supplier.verified_qty`
-   каскадом по строкам поставщиков в порядке `plan_qty DESC, id`: сначала закрывается
-   самая крупная поставка, остаток — следующей; сверх плана не распределяется.
-3. **Пересчёт партий**: `loadMovementBatchStats` → `computeMovementBatchStatuses(stats, doubtItemIds)`
-   → `applyMovementBatchStatuses(..., 'ИИ-контролёр')` → `syncMovementBatchCounts(...)`.
-   Партия получает `awaiting_confirmation`, если суммарный факт по партии больше плана
-   (излишек), равен нулю или по любой локации партии ИИ поставил `requires_manual_check`
-   либо `reason = 'typo_suspected'`; иначе — `awaiting_submission`.
-4. **Обновление задания** `return_movement`: `ai_summary`, `has_discrepancies`,
-   `requires_manual_check`, `task_status = 'completed'`, `completed_at = COALESCE(completed_at, now())`,
-   `audit_at = now()`.
+## 5. Матрица HTTP-кодов ответа и политика идемпотентности
 
-## 5. Матрица кодов ответов и политика идемпотентности
+### 5.1. Матрица HTTP-кодов callback-интерфейса
 
-### 5.1. Коды ответов callback-эндпоинта
+| HTTP-код | Семантика | Условие | Тело ответа | Рекомендация по повтору |
+|---|---|---|---|---|
+| `200 OK` | Результат принят и применён либо подтверждён как уже обработанный | Секрет валиден; тело соответствует контракту; задание доступно; первичное применение или повтор по тому же `task_id` | `{ "ok": true, "alreadyProcessed": false, "items": N }` или `{ "ok": true, "alreadyProcessed": true, "items": 0 }` | Повтор не требуется |
+| `401 Unauthorized` | Ошибка аутентификации | Заголовок `X-Webhook-Secret` отсутствует, пуст или не совпадает с ожидаемым | `{ "error": "Неверный секрет вебхука", "code": "INVALID_SECRET" }` | Повтор без исправления секрета не имеет смысла |
+| `410 Gone` | Задание недоступно для применения аудита | Задание не найдено, отменено, истекло или его жизненный цикл закрыт без возможности применить результат | `{ "error": "Задание не найдено или недоступно для аудита", "code": "TASK_UNAVAILABLE" }` | Повтор не имеет смысла |
+| `422 Unprocessable Entity` | Тело синтаксически корректно, но нарушает контракт или доменные правила | Неизвестный `reason`, некорректный `verified_qty`, отсутствующие обязательные поля, неизвестный или дублирующийся `item_id`, либо задание ещё не готово к аудиту (код `TASK_NOT_READY`) | `{ "error": "<описание ошибки>", "code": "VALIDATION_ERROR" }` или `{ "error": "<описание>", "code": "TASK_NOT_READY" }` | При `VALIDATION_ERROR` — исправить тело; при `TASK_NOT_READY` — повторить позже после внесения фактов |
 
-| HTTP-код | Условие в коде | Тело ответа | Комментарий |
-|---|---|---|---|
-| `200 OK` | Первичная успешная обработка; транзакция закоммичена | `{ "ok": true, "alreadyProcessed": false, "items": <число элементов в items_analysis> }` | `items` равен длине присланного `analysis.items_analysis`, включая пропущенные неизвестные `item_id` |
-| `200 OK` | Идемпотентный повтор: у задания уже заполнен `audit_at` | `{ "ok": true, "alreadyProcessed": true, "items": 0 }` | Транзакция откатывается (`ROLLBACK`), данные не меняются |
-| `400 Bad Request` | Некорректное тело: не объект/массив, нет `task_id`, нет `analysis`, некорректная строка `items_analysis`, нет `item_id`, неизвестный `reason`, `verified_qty` не целое ≥ 0, либо `Number(task_id)` не целое `> 0` | `{ "error": "<сообщение>" }` | `code` отсутствует; проверка выполняется до транзакции |
-| `401 Unauthorized` | `BUFFER_AGENT_SECRET` пуст ИЛИ `X-Webhook-Secret` отсутствует/не совпадает (включая разную длину) | `{ "error": "Неверный секрет вебхука", "code": "INVALID_SECRET" }` | Самая первая проверка контроллера, до разбора тела |
-| `404 Not Found` | Задание `return_movement` с переданным `task_id` не найдено | `{ "error": "Задание не найдено" }` | `code` отсутствует |
-| `409 Conflict` | Задание найдено, `audit_at` пуст, но `completed_at` пуст (логист ещё не внёс фактические данные) | `{ "error": "Логист ещё не внёс фактические данные", "code": "NOT_SUBMITTED" }` | Транзакция откатывается; можно повторить позже после сабмита логиста |
-| `413 Payload Too Large` | Тело запроса больше `512kb` (ограничение `express.json`) | `{ "error": "<сообщение Express>" }` | Обрабатывается общим error handler, не контроллером |
-| `500 Internal Server Error` | Необработанная ошибка БД/транзакции | `{ "error": "Внутренняя ошибка сервера" }` | Детали пишутся в `console.error`, клиенту не раскрываются; транзакция откатывается |
-
-::: warning `410 Gone` к callback не относится
-В `POST /api/integrations/buffer-audit/callback` **нет ветки, возвращающей `410`**,
-и нет проверки срока действия или терминального статуса задания. `410`:
-
-- `410` с кодом `LINK_EXPIRED` и сообщением «Срок действия ссылки истёк» формируется
-  только в `assertBufferTaskUsable(movement)` для публичных Magic Link-маршрутов
-  (`GET /api/public/buffer-tasks/:token` и `POST /api/public/buffer-tasks/:token/submit`);
-- точное условие: `task_status === 'expired'` **или**
-  (`task_status === 'pending'` и `expires_at` задан и `new Date(expires_at).getTime() < Date.now()`);
-  во втором случае код сначала выполняет `UPDATE return_movement SET task_status = 'expired'
-  WHERE id = $1 AND task_status = 'pending'`, затем бросает `410 LINK_EXPIRED`;
-- для callback задание с истёкшей ссылкой, но без `completed_at`, вернёт `409 NOT_SUBMITTED`
-  (а не `410`); задание с `completed_at` и без `audit_at` будет обработано; задание
-  с заполненным `audit_at` вернёт идемпотентный `200`.
-
-`422 Unprocessable Entity` в контроллере отсутствует.
+::: info Транспортные ошибки
+Синтаксически некорректный JSON, неверный `Content-Type` или превышение лимита
+размера тела отклоняются на транспортном уровне до бизнес-валидации (соответственно
+`400`, `415`, `413`) и не входят в контрактную матрицу выше. Результат аудита в
+этих случаях не применяется.
 :::
 
-### 5.2. Политика идемпотентности (Idempotency Policy)
+### 5.2. Формальная политика идемпотентности
 
-**Ключ идемпотентности**: `task_id` (`return_movement.id`) + маркер применения
-`return_movement.audit_at` (момент успешного применения callback). Отдельного
-idempotency-ключа, nonce или хэша тела запроса нет.
+**Ключ идемпотентности:** `task_id`. **Область действия:** одно задание на
+перемещение в буфер. **Признак успешного применения:** зафиксированный в доменном
+ядре факт завершённого аудита задания; отдельное поле идемпотентности в теле
+запроса не требуется, хэш тела не используется.
 
-**Алгоритм обработки**:
+**Алгоритм обработки callback-запроса:**
 
-1. Проверка секрета (`401` при ошибке) и разбор/валидация тела (`400` при ошибке).
-2. `BEGIN`; `SELECT id, number, facility_id, task_status, completed_at, audit_at
-   FROM return_movement WHERE id = $1 FOR UPDATE` — блокировка строки задания
-   сериализует одновременные callback-запросы по одному `task_id`.
-3. Если строка не найдена — `404` (rollback).
-4. Если `audit_at` уже заполнен — `ROLLBACK` и ответ
-   `200 { ok: true, alreadyProcessed: true, items: 0 }`. Никакие строки не обновляются.
-5. Если `completed_at` пуст — `409 NOT_SUBMITTED` (rollback).
-6. Иначе применяются позиции, распределение `verified_qty`, пересчёт партий и обновление
-   задания; в том же `UPDATE` выставляется `audit_at = now()`; `COMMIT`.
-7. Ответ `200 { ok: true, alreadyProcessed: false, items: N }`.
+1. Проверить наличие и корректность `X-Webhook-Secret`. При ошибке — `401
+   INVALID_SECRET` без разбора тела.
+2. Разобрать JSON и проверить соответствие JSON Schema и доменным правилам. При
+   ошибке — `422 VALIDATION_ERROR` без начала транзакции.
+3. Начать транзакцию и захватить задание по `task_id` для последовательной
+   обработки конкурентных callback-запросов.
+4. Если задание не найдено или недоступно для применения аудита — откатить
+   транзакцию и вернуть `410 TASK_UNAVAILABLE`.
+5. Если аудит по заданию уже успешно применён — откатить транзакцию без изменений
+   и вернуть `200 OK` с `alreadyProcessed: true` и `items: 0`.
+6. Если фактические данные склада ещё не внесены — откатить транзакцию и вернуть
+   `422` с кодом `TASK_NOT_READY`.
+7. Применить результаты по позициям, распределить `verified_qty` по поставщикам,
+   пересчитать статусы партий, обновить резюме и признаки задания, зафиксировать
+   маркер завершённого аудита. При любой ошибке — откатить транзакцию и вернуть
+   ошибку без фиксации маркера.
+8. Зафиксировать транзакцию и вернуть `200 OK` с `alreadyProcessed: false` и
+   `items: N`, где `N` — количество элементов в `analysis.items_analysis`.
 
-**Что считается повтором и что происходит**:
+**Поведение при повторных и конкурентных сценариях:**
 
-| Сценарий | Условие | Действие системы | Ответ клиенту |
+| Сценарий | Условие | Поведение системы «СОВ» | Ответ |
 |---|---|---|---|
-| Повторная доставка того же callback после успешной обработки | `audit_at IS NOT NULL` | `ROLLBACK`, ничего не меняется, повторной рассылки/пересчёта нет | `200 { ok: true, alreadyProcessed: true, items: 0 }` |
-| Два одновременных callback по одному `task_id` | Оба прошли секрет и парсинг | Второй ждёт освобождения блокировки `FOR UPDATE`; после коммита первого видит `audit_at` и откатывается | Первый — `200 alreadyProcessed: false`; второй — `200 alreadyProcessed: true, items: 0` |
-| Повтор с другим содержимым `analysis` по уже обработанному `task_id` | `audit_at IS NOT NULL` | Новый payload игнорируется, данные не перезаписываются | `200 alreadyProcessed: true` |
-| Callback до сабмита логиста | `completed_at IS NULL`, `audit_at IS NULL` | `ROLLBACK`, ничего не применяется | `409 NOT_SUBMITTED` |
-| Повторный callback с невалидным телом или неверным секретом по уже обработанному заданию | Проверки секрета и парсинга выполняются раньше проверки `audit_at` | Транзакция не начинается | `401 INVALID_SECRET` или `400` (не идемпотентный `200`) |
-| Первый callback завершился ошибкой БД/исключением | Транзакция откатывается, `audit_at` не выставляется | Изменения не применены | `500`; повторная доставка может быть обработана как первая |
+| Повторная доставка того же callback после успешного применения | Аудит задания уже завершён | Транзакция откатывается, данные не изменяются, повторные уведомления и пересчёты не выполняются | `200 OK`, `alreadyProcessed: true`, `items: 0` |
+| Два одновременных callback по одному `task_id` | Оба прошли проверку секрета и схемы | Запросы сериализуются на уровне задания; первый применяет результат, второй видит завершённый аудит | Первый: `200 OK`, `alreadyProcessed: false`; второй: `200 OK`, `alreadyProcessed: true`, `items: 0` |
+| Повтор с другим содержимым `analysis` по уже обработанному заданию | Аудит задания уже завершён | Новое тело игнорируется, ранее применённый результат сохраняется | `200 OK`, `alreadyProcessed: true`, `items: 0` |
+| Callback до внесения фактов сотрудником склада | Фактические данные ещё не отправлены | Изменения не применяются; аудит не считается завершённым | `422 Unprocessable Entity`, `code: TASK_NOT_READY` |
+| Повторный callback с неверным секретом или невалидным телом по уже обработанному заданию | Проверки безопасности и схемы выполняются раньше проверки идемпотентности | Транзакция не начинается, данные не меняются | `401 INVALID_SECRET` или `422 VALIDATION_ERROR` |
+| Первый callback завершился ошибкой транзакции | Изменения не зафиксированы, маркер аудита не установлен | Состояние задания не изменено | Ошибка обработки; повторная доставка обрабатывается как первая |
 
-**Ответственность за повторы на стороне n8n**: в бэкенде нет автоматического
-планировщика повторной доставки. Если n8n не получил `200` (сетевой таймаут, `5xx`,
-`409` до сабмита логиста), он может повторить отправку того же тела; идемпотентность
-гарантирует отсутствие повторного применения для уже обработанного задания.
-Ошибки `400`, `401`, `404` повторять без исправления причины не имеет смысла.
+**Политика повторов на стороне внешнего оркестратора:**
 
-::: tip Рекомендация для workflow n8n
-Отвечайте на исходящий webhook `2xx` сразу после приёма задания и отправляйте
-результат отдельным асинхронным `POST` на `callback_url` с тем же
-`X-Webhook-Secret`, что пришёл в заголовке входящего webhook (или из настроек n8n).
-При `409 NOT_SUBMITTED` — повторить позже; при `5xx`/сетевой ошибке — повтор с
-ограниченным числом попыток; при `400`/`401`/`404` — зафиксировать ошибку без
-бесконечного ретрая.
-:::
+- `200 OK` — доставка завершена, повторять запрос не нужно.
+- `401 Unauthorized` — исправить секрет; автоматический повтор бессмысленен.
+- `410 Gone` — прекратить доставку по заданию; повтор не приведёт к применению.
+- `422` с `VALIDATION_ERROR` — исправить тело запроса; повторять то же тело не нужно.
+- `422` с `TASK_NOT_READY` — повторить доставку позже с экспоненциальной задержкой
+  и ограничением числа попыток, пока сотрудник склада не внесёт фактические данные.
+- Сетевая ошибка, таймаут или ответ `5xx` транспортного уровня — повторить доставку
+  того же тела с тем же `task_id` и тем же `X-Webhook-Secret` с экспоненциальной
+  задержкой и ограниченным числом попыток. Идемпотентность гарантирует отсутствие
+  повторного применения результата.
+
+## 6. Версионирование и совместимость
+
+- **Версия 1.0** фиксирует пути `/webhook/buffer-audit` и
+  `/api/webhooks/buffer-audit/callback`, набор полей и JSON Schema, приведённые в
+  документе.
+- Обратно совместимые изменения допускаются только как добавление необязательных
+  полей с сохранением поведения по умолчанию; обязательные поля и семантика
+  существующих полей не изменяются в пределах мажорной версии.
+- Несовместимые изменения оформляются новой мажорной версией контракта с новыми
+  путями или версией в URL и периодом параллельной поддержки предыдущей версии.
