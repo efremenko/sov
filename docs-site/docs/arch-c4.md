@@ -15,30 +15,28 @@
 ### 1.1. Диаграмма контекста
 
 ```mermaid
-flowchart LR
-    classDef actor fill:#eef4ff,stroke:#3f6ea8,color:#111827,stroke-width:1px
-    classDef system fill:#fff4df,stroke:#b7791f,color:#111827,stroke-width:2px
-    classDef external fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:1px
+C4Context
+    title Система «СОВ» — System Context
+    Person(mtz, "Сотрудник МТЗ", "Магазин-инициатор: задания, заявки, СОВ")
+    Person(logist, "Логист склада", "Исполнитель задания по Magic Link")
+    Person(supplier, "Поставщик", "Согласование заявок и получение СОВ")
+    System_Ext(ai, "Внешний ИИ-контролёр", "n8n + LLM Gateway: аудит расхождений")
+    System(sov, "Система «СОВ»", "Управление неликвидом, заявками и соглашениями о возврате")
+    System_Ext(mail, "Почтовый шлюз", "Доставка Magic Link и уведомлений по SMTP")
+    System_Ext(edo, "Контур ЭДО", "Электронный документооборот")
 
-    mtz["Сотрудник МТЗ<br/>магазин-инициатор"]:::actor
-    logist["Логист склада<br/>исполнитель задания"]:::actor
-    supplier["Поставщик<br/>сотрудник поставщика"]:::actor
+    Rel(mtz, sov, "")
+    Rel(logist, sov, "")
+    Rel(supplier, sov, "")
+    Rel(sov, ai, "")
+    Rel(ai, sov, "")
+    Rel(sov, mail, "")
+    Rel(sov, edo, "")
 
-    sov["Система «СОВ»<br/>управление неликвидом, заявками<br/>и соглашениями о возврате"]:::system
-
-    ai["Внешний ИИ-контролёр<br/>расхождений<br/>n8n + LLM Gateway"]:::external
-    mail["Почтовый шлюз<br/>SMTP"]:::external
-    edo["Контур ЭДО<br/>электронный документооборот"]:::external
-
-    mtz -->|"Личный кабинет: задания, заявки, СОВ<br/>HTTPS"| sov
-    logist -->|"Страница задания по Magic Link:<br/>факт Б-02 / У-01, HTTPS"| sov
-    supplier -->|"Портал поставщика: решения по заявкам, СОВ<br/>HTTPS"| sov
-
-    sov -->|"Задание на ИИ-аудит<br/>HTTPS / JSON"| ai
-    ai -->|"Результат проверки расхождений<br/>callback, HTTPS / JSON"| sov
-    sov -->|"Одноразовые ссылки и уведомления<br/>SMTP / MIME"| mail
-    sov -->|"Соглашение о возврате (PDF)<br/>защищённый обмен"| edo
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
+
+*Расшифровка связей и протоколов — в таблицах 1.2 и 1.3.*
 
 ### 1.2. Действующие лица
 
@@ -76,28 +74,35 @@ flowchart LR
 ### 2.1. Диаграмма контейнеров
 
 ```mermaid
-flowchart TB
-    classDef container fill:#eef4ff,stroke:#3f6ea8,color:#111827,stroke-width:1px
-    classDef store fill:#eef7ee,stroke:#2f855a,color:#111827,stroke-width:1px
-    classDef external fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:1px
+C4Container
+    title Система «СОВ» — Container
+    Person(mtz, "Сотрудник МТЗ", "Магазин-инициатор")
+    Person(logist, "Логист склада", "Исполнитель задания")
+    Person(supplier, "Поставщик", "Сотрудник поставщика")
 
-    subgraph SOV["Система «СОВ»"]
-        direction LR
-        frontend["Web-приложение (Frontend)<br/>кабинет МТЗ, портал поставщика,<br/>страница задания по Magic Link"]:::container
-        api["Backend API<br/>доменные сервисы, REST API,<br/>генерация PDF и уведомлений,<br/>Integration Adapter / ACL"]:::container
-        scheduler["Фоновый планировщик<br/>Scheduler / Cron<br/>выпуск СОВ, автосогласование,<br/>догоняющий запуск"]:::container
-        db[("Реляционная БД<br/>PostgreSQL<br/>данные домена и статусы")]:::store
-    end
+    System_Boundary(sov, "Система «СОВ»") {
+        Container(scheduler, "Фоновый планировщик", "Scheduler / Cron", "Выпуск СОВ, автосогласование, догоняющий запуск")
+        Container(api, "Backend API", "REST / JSON", "Доменные сервисы, PDF, уведомления, Integration Adapter / ACL")
+        Container(frontend, "Web-приложение (Frontend)", "HTML5, CSS3, JavaScript", "Кабинет МТЗ, портал поставщика, страница задания по Magic Link")
+        ContainerDb(db, "Реляционная БД", "PostgreSQL", "Данные домена, статусы, история, журналы прогонов")
+    }
 
-    ai["Внешний ИИ-контролёр<br/>n8n + LLM Gateway"]:::external
+    System_Ext(ai, "Внешний ИИ-контролёр", "n8n + LLM Gateway")
 
-    frontend -->|"HTTPS / REST, JSON"| api
-    api -->|"SQL / TCP"| db
-    scheduler -->|"SQL / TCP"| db
-    scheduler -->|"Внутренний вызов сервисов<br/>формирования СОВ и уведомлений"| api
-    api -->|"POST /webhook/buffer-audit<br/>HTTPS / JSON"| ai
-    ai -->|"POST /api/webhooks/buffer-audit/callback<br/>HTTPS / JSON"| api
+    Rel(mtz, frontend, "")
+    Rel(logist, frontend, "")
+    Rel(supplier, frontend, "")
+    Rel(frontend, api, "")
+    Rel(api, db, "")
+    Rel(scheduler, db, "")
+    Rel(scheduler, api, "")
+    Rel(api, ai, "")
+    Rel(ai, api, "")
+
+    UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
+
+*Расшифровка связей и протоколов — в таблицах 2.2 и 2.3.*
 
 ### 2.2. Описание контейнеров
 
