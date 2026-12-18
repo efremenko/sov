@@ -102,24 +102,7 @@ export default withMermaid(
 
     mermaid: {
       securityLevel: 'loose',
-      theme: 'neutral',
-      c4: {
-        diagramMarginX: 24,
-        diagramMarginY: 10,
-        c4ShapeMargin: 20,
-        c4ShapePadding: 12,
-        width: 180,
-        height: 64,
-        personFontSize: 17,
-        external_personFontSize: 17,
-        systemFontSize: 17,
-        external_systemFontSize: 17,
-        system_dbFontSize: 17,
-        containerFontSize: 17,
-        external_containerFontSize: 17,
-        messageFontSize: 13,
-        boundaryFontSize: 16
-      }
+      theme: 'neutral'
     },
     mermaidPlugin: {
       class: 'mermaid'

@@ -14,27 +14,7 @@
 
 ### 1.1. Диаграмма контекста
 
-```mermaid
-C4Context
-    title Система «СОВ» — System Context
-    Person(mtz, "Сотрудник МТЗ", "Магазин-инициатор: задания, заявки, СОВ")
-    Person(logist, "Логист склада", "Исполнитель задания по Magic Link")
-    Person(supplier, "Поставщик", "Согласование заявок и получение СОВ")
-    System_Ext(ai, "Внешний ИИ-контролёр", "n8n + LLM Gateway: аудит расхождений")
-    System(sov, "Система «СОВ»", "Управление неликвидом, заявками и соглашениями о возврате")
-    System_Ext(mail, "Почтовый шлюз", "Доставка Magic Link и уведомлений по SMTP")
-    System_Ext(edo, "Контур ЭДО", "Электронный документооборот")
-
-    Rel(mtz, sov, "")
-    Rel(logist, sov, "")
-    Rel(supplier, sov, "")
-    Rel(sov, ai, "")
-    Rel(ai, sov, "")
-    Rel(sov, mail, "")
-    Rel(sov, edo, "")
-
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
-```
+![Система «СОВ» — System Context](/c4/20261218_C4-SystemContext.png)
 
 *Расшифровка связей и протоколов — в таблицах 1.2 и 1.3.*
 
@@ -73,34 +53,7 @@ C4Context
 
 ### 2.1. Диаграмма контейнеров
 
-```mermaid
-C4Container
-    title Система «СОВ» — Container
-    Person(mtz, "Сотрудник МТЗ", "Магазин-инициатор")
-    Person(logist, "Логист склада", "Исполнитель задания")
-    Person(supplier, "Поставщик", "Сотрудник поставщика")
-
-    System_Boundary(sov, "Система «СОВ»") {
-        Container(scheduler, "Фоновый планировщик", "Scheduler / Cron", "Выпуск СОВ, автосогласование, догоняющий запуск")
-        Container(api, "Backend API", "REST / JSON", "Доменные сервисы, PDF, уведомления, Integration Adapter / ACL")
-        Container(frontend, "Web-приложение (Frontend)", "HTML5, CSS3, JavaScript", "Кабинет МТЗ, портал поставщика, страница задания по Magic Link")
-        ContainerDb(db, "Реляционная БД", "PostgreSQL", "Данные домена, статусы, история, журналы прогонов")
-    }
-
-    System_Ext(ai, "Внешний ИИ-контролёр", "n8n + LLM Gateway")
-
-    Rel(mtz, frontend, "")
-    Rel(logist, frontend, "")
-    Rel(supplier, frontend, "")
-    Rel(frontend, api, "")
-    Rel(api, db, "")
-    Rel(scheduler, db, "")
-    Rel(scheduler, api, "")
-    Rel(api, ai, "")
-    Rel(ai, api, "")
-
-    UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
-```
+![Система «СОВ» — Container](/c4/20261218_C4-Container.png)
 
 *Расшифровка связей и протоколов — в таблицах 2.2 и 2.3.*
 
