@@ -101,14 +101,17 @@
   min-width: 220px;
 }
 
-/* NFR: прозаические таблицы переносятся по строкам вместо горизонтального скролла */
-.nfr-page .vp-doc table {
+/* NFR / FinOps: прозаические таблицы переносятся по строкам вместо горизонтального скролла */
+.nfr-page .vp-doc table,
+.finops-page .vp-doc table {
   display: table;
   table-layout: auto;
 }
 
 .nfr-page .vp-doc table th,
-.nfr-page .vp-doc table td {
+.nfr-page .vp-doc table td,
+.finops-page .vp-doc table th,
+.finops-page .vp-doc table td {
   white-space: normal;
 }
 

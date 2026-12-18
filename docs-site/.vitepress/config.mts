@@ -44,6 +44,7 @@ export default withMermaid(
             { text: 'Модель данных (ERD)', link: '/arch-data-model' },
             { text: 'Sequence Diagram (ключевые потоки)', link: '/arch-sequence' },
             { text: 'Архитектура ИИ-агента и LLM Gateway', link: '/arch-ai-agent' },
+            { text: 'Экономическая целесообразность ИИ-агента', link: '/arch-finops' },
             { text: 'Архитектурные решения (ADR)', link: '/arch-adr' },
             { text: 'NFR и отказоустойчивость', link: '/arch-nfr' }
           ]
