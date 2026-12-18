@@ -85,6 +85,8 @@ services:
       - "443:443"
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?Задайте APP_DOMAIN в .env}
+      # Домен сайта документации (docs-поддомен); по умолчанию docs.tefremenko.ru.
+      DOCS_DOMAIN: ${DOCS_DOMAIN:-docs.tefremenko.ru}
       DEMO_BASIC_AUTH_USER: ${DEMO_BASIC_AUTH_USER:-}
       DEMO_BASIC_AUTH_HASH: ${DEMO_BASIC_AUTH_HASH:-}
     volumes:

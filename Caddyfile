@@ -17,6 +17,12 @@
 # ВАЖНО: `basic_auth` при пустых учётных данных блокирует весь сайт (401),
 # поэтому он навешивается на matcher @protected, который срабатывает только
 # когда DEMO_BASIC_AUTH_HASH непустой.
+#
+# Глобальные опции: явно фиксируем production CA Let's Encrypt, чтобы новые
+# сертификаты (например, docs-поддомена) не уходили в staging-контур.
+{
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
 
 www.{$APP_DOMAIN} {
 	redir https://{$APP_DOMAIN}{uri} permanent
@@ -39,8 +45,10 @@ www.{$APP_DOMAIN} {
 }
 
 # Проектная документация (VitePress): статика из ./docs-site/dist.
-# Поддомен docs.<домен>, строгий запрет индексации на уровне заголовка.
-docs.{$APP_DOMAIN} {
+# Домен docs.<домен_документации>; имя задаётся через DOCS_DOMAIN (по умолчанию
+# docs.tefremenko.ru), т.к. прод-домен приложения — sov.tefremenko.ru.
+# Строгий запрет индексации на уровне заголовка.
+{$DOCS_DOMAIN:docs.tefremenko.ru} {
 	encode gzip
 
 	root * /srv/docs
