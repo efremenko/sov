@@ -43,7 +43,7 @@ export default withMermaid(
             { text: 'Архитектурный обзор (C4 Model)', link: '/arch-c4' },
             { text: 'Модель данных (ERD)', link: '/arch-data-model' },
             { text: 'Sequence Diagram (ключевые потоки)', link: '/arch-sequence' },
-            { text: 'Интеграционный контракт (ИИ-контролёр)', link: '/arch-contracts' },
+            { text: 'Архитектура ИИ-агента и LLM Gateway', link: '/arch-ai-agent' },
             { text: 'Архитектурные решения (ADR)', link: '/arch-adr' },
             { text: 'NFR и отказоустойчивость', link: '/arch-nfr' }
           ]
@@ -54,6 +54,7 @@ export default withMermaid(
           items: [
             { text: 'Бизнес-процесс AS-IS / TO-BE (BPMN)', link: '/sa-bpmn' },
             { text: 'Диаграммы состояний (State Machine)', link: '/sa-state-machine' },
+            { text: 'Спецификация интеграционных контрактов', link: '/sa-contracts' },
             { text: 'Каталог бизнес-правил', link: '/sa-business-rules' },
             { text: 'Матрица ролей и доступов (RBAC)', link: '/sa-rbac' },
             { text: 'User Stories, Gherkin и Edge Cases', link: '/sa-user-stories' }
@@ -102,7 +103,13 @@ export default withMermaid(
 
     mermaid: {
       securityLevel: 'loose',
-      theme: 'neutral'
+      theme: 'neutral',
+      sequence: {
+        actorFontSize: 15,
+        actorFontWeight: 600,
+        noteFontSize: 13,
+        messageFontSize: 14
+      }
     },
     mermaidPlugin: {
       class: 'mermaid'
