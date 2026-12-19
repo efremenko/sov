@@ -44,6 +44,12 @@ www.{$APP_DOMAIN} {
 	reverse_proxy app:3000
 }
 
+# Корневой домен и www: ведут на документацию проекта СОВ.
+# Отдельный сайт-блок нужен, чтобы Caddy выпустил сертификат для apex-домена.
+tefremenko.ru, www.tefremenko.ru {
+	redir https://docs.tefremenko.ru/sov/ permanent
+}
+
 # Проектная документация (VitePress): статика из ./docs-site/dist.
 # Домен docs.<домен_документации>; имя задаётся через DOCS_DOMAIN (по умолчанию
 # docs.tefremenko.ru), т.к. прод-домен приложения — sov.tefremenko.ru.
