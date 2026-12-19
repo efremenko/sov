@@ -44,10 +44,10 @@ www.{$APP_DOMAIN} {
 	reverse_proxy app:3000
 }
 
-# Корневой домен и www: ведут на документацию проекта СОВ.
+# Корневой домен и www: ведут на приложение СОВ (пока проект один).
 # Отдельный сайт-блок нужен, чтобы Caddy выпустил сертификат для apex-домена.
 tefremenko.ru, www.tefremenko.ru {
-	redir https://docs.tefremenko.ru/sov/ permanent
+	redir https://sov.tefremenko.ru{uri} permanent
 }
 
 # Проектная документация (VitePress): статика из ./docs-site/dist.
