@@ -51,6 +51,9 @@ www.{$APP_DOMAIN} {
 {$DOCS_DOMAIN:docs.tefremenko.ru} {
 	encode gzip
 
+	# Корень поддомена ведёт на документацию проекта СОВ (подпуть /sov/).
+	redir / /sov/ 302
+
 	root * /srv/docs
 
 	# Запрет индексации поисковыми системами (robots.txt и мета-теги дублируют это).
