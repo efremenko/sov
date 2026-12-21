@@ -31,15 +31,17 @@ www.{$APP_DOMAIN} {
 {$APP_DOMAIN} {
 	encode gzip
 
-	# Всё, кроме открытых маршрутов и статики, и только при заданном пароле.
-	@protected {
-		not path /buffer-task* /api/public/* /api/integrations/buffer-audit/callback
-		not path_regexp static \.(js|css|svg|png|jpg|ico|woff2)$
-		expression `{env.DEMO_BASIC_AUTH_HASH} != ""`
-	}
-	basic_auth @protected {
-		{$DEMO_BASIC_AUTH_USER} {$DEMO_BASIC_AUTH_HASH}
-	}
+	# ВРЕМЕННО: Basic Auth отключён, сайт открыт без входа.
+	# Чтобы вернуть — раскомментировать блок и задеплоить.
+	# # Всё, кроме открытых маршрутов и статики, и только при заданном пароле.
+	# @protected {
+	# 	not path /buffer-task* /api/public/* /api/integrations/buffer-audit/callback
+	# 	not path_regexp static \.(js|css|svg|png|jpg|ico|woff2)$
+	# 	expression `{env.DEMO_BASIC_AUTH_HASH} != ""`
+	# }
+	# basic_auth @protected {
+	# 	{$DEMO_BASIC_AUTH_USER} {$DEMO_BASIC_AUTH_HASH}
+	# }
 
 	reverse_proxy app:3000
 }
