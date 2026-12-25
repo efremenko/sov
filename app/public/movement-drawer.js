@@ -383,14 +383,17 @@
     return over;
   }
 
-  // Статус ИИ-контролёра для бейджа. Приоритет у флага «требует проверки»,
-  // иначе выводится подпись причины расхождения. Пока задание не проверено,
-  // discrepancy_reason не проставлен, и бейджа нет.
+  // Статус ИИ-контролёра для бейджа. Конкретная причина важнее флага ручной
+  // проверки: «Требует проверки» показываем только при reason = none.
+  // Пока задание не проверено, discrepancy_reason не проставлен, и бейджа нет.
   const AI_BADGES = {
     none: { label: 'По плану', className: 'is-ok' },
     shortage: { label: 'Недостача', className: 'is-warn' },
     defect: { label: 'Брак', className: 'is-bad' },
     damaged_packaging: { label: 'Повреждена упаковка', className: 'is-warn' },
+    typo_suspected: { label: 'Ошибка в данных', className: 'is-attention' },
+    other: { label: 'Не определена', className: 'is-attention' },
+    verified_less: { label: 'Подтверждено меньше', className: 'is-warn' },
     manual: { label: 'Требует проверки', className: 'is-attention' },
   };
 
@@ -398,12 +401,15 @@
     return Boolean(state.movement && state.movement.audited);
   }
 
-  function aiBadge(item) {
-    if (!item) return null;
+  function aiBadge(row) {
+    if (!row || !row.item) return null;
+    const item = row.item;
     const reason = item.discrepancy_reason;
     if (reason === null || reason === undefined) return null;
+    if (reason && reason !== 'none') return AI_BADGES[reason] || AI_BADGES.other;
     if (item.requires_manual_check) return AI_BADGES.manual;
-    return AI_BADGES[reason] || AI_BADGES.manual;
+    if (rowVerifiedShortfall(row)) return AI_BADGES.verified_less;
+    return AI_BADGES.none;
   }
 
   function hasAnyComment(item) {
@@ -500,16 +506,22 @@
     return Math.min(verified, Math.max(0, factB02));
   }
 
-  // Строка расходится с выводом ИИ: подтверждено меньше факта либо у позиции
-  // есть причина расхождения. Проверяем только после проверки ИИ.
+  // ИИ подтвердил меньше фактического объёма в буфере (Б-02). Уценка У-01
+  // сюда не входит: если план = Б-02 + У-01, расхождения нет.
+  function rowVerifiedShortfall(row) {
+    if (!isAudited()) return false;
+    const verified = rowVerifiedQty(row);
+    if (verified === null || verified === undefined) return false;
+    return verified < (rowBufferQty(row) || 0);
+  }
+
+  // Строка расходится с выводом ИИ: подтверждено меньше факта в буфере либо
+  // у позиции есть причина расхождения. Проверяем только после проверки ИИ.
   function rowHasAiWarning(row) {
     if (!isAudited()) return false;
     const reason = row.item.discrepancy_reason;
     if (reason && reason !== 'none') return true;
-    const verified = rowVerifiedQty(row);
-    if (verified === null || verified === undefined) return false;
-    const fact = (rowBufferQty(row) || 0) + (rowMarkdownQty(row) || 0);
-    return verified < fact;
+    return rowVerifiedShortfall(row);
   }
 
   // Колонка «Комментарий и вывод ИИ»: комментарий склада (или его расшифровка
@@ -523,7 +535,7 @@
       ? String(item.decoded_comment || '').trim()
       : '';
     const note = isAudited() ? String(item.ai_note || '').trim() : '';
-    const badge = isAudited() ? aiBadge(item) : null;
+    const badge = isAudited() ? aiBadge(row) : null;
 
     if (!lineComment && !decoded && !note && !badge) {
       return detailCell('—');

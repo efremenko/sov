@@ -26,10 +26,11 @@ function nullableInt(value) {
   return Number.isInteger(number) ? number : null;
 }
 
-// Строка «По плану» для автоматического подтверждения возврата: весь план
-// лежит в буфере Б-02, уценки нет, а ИИ подтвердил ровно это количество.
-// Наличие поясняющего ai_note или комментария склада не делает строку
-// проблемной, если проверка ИИ вернула reason = 'none'.
+// Строка «По плану» для автоматического подтверждения возврата: план равен
+// сумме факта в буфере Б-02 и уценки У-01, а ИИ подтвердил весь факт Б-02.
+// Уценка сама по себе не проблема. Наличие поясняющего ai_note или
+// комментария склада не делает строку проблемной, если проверка ИИ вернула
+// reason = 'none'.
 function lineIsPlanClean(line) {
   if (!line) return false;
   const planned = nullableInt(
@@ -44,19 +45,24 @@ function lineIsPlanClean(line) {
         ? line.actual_qty
         : line.warehouse_actual_qty;
   const buffer = nullableInt(bufferRaw);
-  if (buffer === null || buffer !== planned) return false;
+  if (buffer === null) return false;
 
   const markdown =
     line.fact_markdown_qty === null || line.fact_markdown_qty === undefined
       ? 0
       : nullableInt(line.fact_markdown_qty);
-  if (markdown === null || markdown !== 0) return false;
+  if (markdown === null) return false;
+
+  if (buffer + markdown !== planned) return false;
 
   if (line.verified_qty === null || line.verified_qty === undefined) {
     return true;
   }
   const verified = nullableInt(line.verified_qty);
-  return verified !== null && verified === buffer;
+  if (verified === null) return false;
+  // ИИ не может подтвердить больше факта в буфере: эффективное значение
+  // ограничивается Б-02, как и при отображении в карточке.
+  return Math.min(verified, buffer) === buffer;
 }
 
 // Чистая строка места хранения/поставщика после проверки ИИ. Признак

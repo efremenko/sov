@@ -29,6 +29,7 @@ const {
   syncMovementBatchCounts,
   applyMovementBatchOverrides,
 } = require('./lib/movement-batch-stats');
+const { buildMovementAiSummary } = require('./lib/movement-ai-summary');
 
 const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL })
@@ -3356,7 +3357,24 @@ async function loadMovementForCard(movementId) {
   return movement;
 }
 
+// Резюме собираем из структурированных данных проверки, а не из свободного
+// текста агента. Сохранённый ai_summary остаётся запасным вариантом для
+// старых заданий без загруженных позиций.
+function resolveMovementAiSummary(movement, items) {
+  if (movement.audit_at && Array.isArray(items) && items.length) {
+    const built = buildMovementAiSummary(items);
+    if (built) {
+      return { text: built.text, has_discrepancies: built.has_discrepancies };
+    }
+  }
+  return {
+    text: movement.ai_summary || null,
+    has_discrepancies: Boolean(movement.has_discrepancies),
+  };
+}
+
 function movementCardView(movement) {
+  const ai = resolveMovementAiSummary(movement, movement.lines);
   return {
     id: movement.id,
     number: movement.number,
@@ -3376,16 +3394,17 @@ function movementCardView(movement) {
     audited: Boolean(movement.audit_at),
     audit_at: movement.audit_at,
     link_url: movement.token ? bufferTaskUrl(movement.token) : null,
-    has_discrepancies: Boolean(movement.has_discrepancies),
+    has_discrepancies: ai.has_discrepancies,
     requires_manual_check: Boolean(movement.requires_manual_check),
-    ai_summary: movement.ai_summary || null,
+    ai_summary: ai.text,
     assigned_staff_name: TASK_EXECUTOR,
     assigned_at: movement.assigned_at || null,
     completed_manually: Boolean(movement.completed_manually),
   };
 }
 
-function bufferTaskView(movement) {
+function bufferTaskView(movement, items) {
+  const ai = resolveMovementAiSummary(movement, items);
   return {
     id: movement.id,
     number: movement.number,
@@ -3404,9 +3423,9 @@ function bufferTaskView(movement) {
     link_url: movement.token ? bufferTaskUrl(movement.token) : null,
     audited: Boolean(movement.audit_at),
     audit_at: movement.audit_at,
-    has_discrepancies: Boolean(movement.has_discrepancies),
+    has_discrepancies: ai.has_discrepancies,
     requires_manual_check: Boolean(movement.requires_manual_check),
-    ai_summary: movement.ai_summary || null,
+    ai_summary: ai.text,
     assigned_staff_name: TASK_EXECUTOR,
   };
 }
@@ -3566,7 +3585,7 @@ app.get('/api/public/buffer-tasks/:token', async (req, res, next) => {
 
     const rows = await loadBufferTaskItems(movement.id);
     res.json({
-      task: bufferTaskView(movement),
+      task: bufferTaskView(movement, rows),
       items: rows.map(bufferItemView),
     });
   } catch (error) {
@@ -3725,10 +3744,13 @@ app.get('/api/cabinet/buffer-tasks', async (req, res, next) => {
     }
 
     res.json({
-      tasks: tasks.map((task) => ({
-        ...bufferTaskView(task),
-        items: itemsByMovement.get(String(task.id)) || [],
-      })),
+      tasks: tasks.map((task) => {
+        const items = itemsByMovement.get(String(task.id)) || [];
+        return {
+          ...bufferTaskView(task, items),
+          items,
+        };
+      }),
     });
   } catch (error) {
     next(error);

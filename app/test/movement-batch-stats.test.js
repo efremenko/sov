@@ -314,7 +314,7 @@ test('строка без разбивки по поставщикам счит�
   );
 });
 
-test('недостача, брак, уценка, ручная проверка и меньшее подтверждение не чистые', () => {
+test('недостача, брак, ручная проверка и меньшее подтверждение не чистые; уценка при плане = Б-02 + У-01 чистая', () => {
   const base = {
     discrepancy_reason: 'none',
     requires_manual_check: false,
@@ -351,12 +351,24 @@ test('недостача, брак, уценка, ручная проверка 
     }),
     false
   );
+  // Уценка не делает строку проблемной, если план равен сумме Б-02 и У-01,
+  // а ИИ подтвердил весь факт в буфере.
   assert.equal(
     planCleanRow(base, {
       planned_qty: 4,
       fact_buffer_qty: 3,
       fact_markdown_qty: 1,
       verified_qty: 3,
+    }),
+    true
+  );
+  // А вот если план не сходится с суммой фактов — это уже расхождение.
+  assert.equal(
+    planCleanRow(base, {
+      planned_qty: 4,
+      fact_buffer_qty: 2,
+      fact_markdown_qty: 1,
+      verified_qty: 2,
     }),
     false
   );
