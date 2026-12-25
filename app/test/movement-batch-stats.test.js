@@ -5,6 +5,7 @@ const {
   aggregateMovementBatchStats,
   computeMovementBatchStatuses,
   batchReturnableQty,
+  planCleanRow,
 } = require('../lib/movement-batch-stats');
 
 test('итоги по партии суммируются по всем локациям задания', () => {
@@ -264,4 +265,180 @@ test('количество к возврату — Б-02 (или подтвер�
   // Партии нет в расчёте.
   assert.equal(batchReturnableQty(null), 0);
   assert.equal(batchReturnableQty(undefined), 0);
+});
+
+test('чистая строка «По плану»: план = Б-02, У-01 = 0, подтверждено ИИ', () => {
+  const item = {
+    discrepancy_reason: 'none',
+    requires_manual_check: false,
+    // Пояснение агента и комментарий склада не делают строку проблемной,
+    // если ИИ по результатам их анализа вынес «По плану».
+    ai_note: 'Количество соответствует плану',
+    comment: 'Проверили витрину полностью',
+    suppliers: [
+      {
+        planned_qty: 4,
+        fact_buffer_qty: 4,
+        fact_markdown_qty: 0,
+        verified_qty: 4,
+      },
+    ],
+  };
+
+  assert.equal(planCleanRow(item, item.suppliers[0]), true);
+  assert.equal(planCleanRow(item, null), true);
+  // Если агент не прислал verified_qty, расчёт использует факт Б-02.
+  assert.equal(
+    planCleanRow(item, {
+      ...item.suppliers[0],
+      verified_qty: null,
+    }),
+    true
+  );
+});
+
+test('строка без разбивки по поставщикам считается чистой по тем же правилам', () => {
+  assert.equal(
+    planCleanRow(
+      {
+        discrepancy_reason: 'none',
+        requires_manual_check: false,
+        planned_qty: 2,
+        fact_buffer_qty: 2,
+        fact_markdown_qty: 0,
+        verified_qty: 2,
+      },
+      null
+    ),
+    true
+  );
+});
+
+test('недостача, брак, уценка, ручная проверка и меньшее подтверждение не чистые', () => {
+  const base = {
+    discrepancy_reason: 'none',
+    requires_manual_check: false,
+    suppliers: [
+      {
+        planned_qty: 4,
+        fact_buffer_qty: 4,
+        fact_markdown_qty: 0,
+        verified_qty: 4,
+      },
+    ],
+  };
+
+  assert.equal(
+    planCleanRow(
+      { ...base, discrepancy_reason: 'shortage' },
+      base.suppliers[0]
+    ),
+    false
+  );
+  assert.equal(
+    planCleanRow(
+      { ...base, requires_manual_check: true },
+      base.suppliers[0]
+    ),
+    false
+  );
+  assert.equal(
+    planCleanRow(base, {
+      planned_qty: 4,
+      fact_buffer_qty: 3,
+      fact_markdown_qty: 0,
+      verified_qty: 3,
+    }),
+    false
+  );
+  assert.equal(
+    planCleanRow(base, {
+      planned_qty: 4,
+      fact_buffer_qty: 3,
+      fact_markdown_qty: 1,
+      verified_qty: 3,
+    }),
+    false
+  );
+  assert.equal(
+    planCleanRow(base, {
+      planned_qty: 4,
+      fact_buffer_qty: 4,
+      fact_markdown_qty: 0,
+      verified_qty: 3,
+    }),
+    false
+  );
+});
+
+test('смешанная партия: чистые места «По плану» не смешиваются с проблемными', () => {
+  const items = [
+    {
+      discrepancy_reason: 'shortage',
+      requires_manual_check: false,
+      suppliers: [
+        {
+          planned_qty: 2,
+          fact_buffer_qty: 1,
+          fact_markdown_qty: 0,
+          verified_qty: 1,
+        },
+      ],
+    },
+    {
+      discrepancy_reason: 'defect',
+      requires_manual_check: false,
+      suppliers: [
+        {
+          planned_qty: 1,
+          fact_buffer_qty: 0,
+          fact_markdown_qty: 1,
+          verified_qty: 0,
+        },
+      ],
+    },
+    {
+      discrepancy_reason: 'none',
+      requires_manual_check: false,
+      ai_note: 'В порядке',
+      suppliers: [
+        {
+          planned_qty: 4,
+          fact_buffer_qty: 4,
+          fact_markdown_qty: 0,
+          verified_qty: 4,
+        },
+      ],
+    },
+    {
+      discrepancy_reason: 'none',
+      requires_manual_check: false,
+      suppliers: [
+        {
+          planned_qty: 4,
+          fact_buffer_qty: 4,
+          fact_markdown_qty: 0,
+          verified_qty: 4,
+        },
+      ],
+    },
+  ];
+
+  assert.deepEqual(
+    items.map((item) => planCleanRow(item, item.suppliers[0])),
+    [false, false, true, true]
+  );
+});
+
+test('партия только из «По плану» автоматически уходит на отправку с полным возвратом', () => {
+  const stats = aggregateMovementBatchStats(
+    [
+      { id: 1, batch_ids: [7], plan_qty: 4, fact_buffer_qty: 4, fact_markdown_qty: 0, verified_qty: 4 },
+      { id: 2, batch_ids: [7], plan_qty: 4, fact_buffer_qty: 4, fact_markdown_qty: 0, verified_qty: 4 },
+    ],
+    []
+  );
+
+  assert.equal(computeMovementBatchStatuses(stats).get(7), 'awaiting_submission');
+  assert.equal(batchReturnableQty(stats.get(7)), 8);
 });

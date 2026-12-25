@@ -436,7 +436,10 @@
 
   // Карточка требует внимания сотрудника, если факт не сошёлся с планом,
   // есть замечание ИИ-контролёра или оставлен комментарий склада.
+  // Чистая строка «По плану» (подтверждённая сервером) внимания не требует:
+  // поясняющий ai_note или комментарий склада сами по себе не подсвечивают её.
   function itemNeedsAttention(item) {
+    if (item && item.plan_clean) return false;
     if (actualDiffersFromPlan(item)) return true;
     if (item.discrepancy_reason && item.discrepancy_reason !== 'none') {
       return true;
@@ -555,10 +558,27 @@
     return (Number(buffer) || 0) + (Number(markdown) || 0);
   }
 
+  // Строка «По плану» без расхождений: сервер уже проверил совпадение плана
+  // и фактов, отсутствие уценки и подтверждённое ИИ количество.
+  function rowIsPlanClean(item, supplier) {
+    const line = supplier || item;
+    return Boolean(line && line.plan_clean);
+  }
+
+  function blockAllPlanClean(rows) {
+    return (
+      Array.isArray(rows) &&
+      rows.length > 0 &&
+      rows.every(({ item, supplier }) => rowIsPlanClean(item, supplier))
+    );
+  }
+
   // Строка подсвечивается, если в этом месте хранения факт не сошёлся
   // с планом, оставлен комментарий склада или ИИ-контролёр просит проверить
-  // именно эту позицию.
+  // именно эту позицию. Чистая строка «По плану» не подсвечивается даже
+  // внутри партии, где есть расхождения по другим местам хранения.
   function rowNeedsAttention(item, supplier) {
+    if (rowIsPlanClean(item, supplier)) return false;
     if (!supplier) return itemNeedsAttention(item);
     if (String(supplier.comment || '').trim()) return true;
     if (itemHasAiConcern(item)) return true;
@@ -762,8 +782,9 @@
         const actual = rowActualQty(row);
         return actual !== null && Number(actual) !== rowPlannedQty(row);
       });
-      block.hasAiConcern = block.rows.some(({ item }) =>
-        itemHasAiConcern(item)
+      block.hasAiConcern = block.rows.some(
+        ({ item, supplier }) =>
+          !rowIsPlanClean(item, supplier) && itemHasAiConcern(item)
       );
       block.needsAttention =
         block.hasDiscrepancy ||
@@ -1018,9 +1039,14 @@
     }
 
     // Панель быстрого подтверждения для партии, которая ещё ждёт решения
-    // сотрудника: показываем в режиме просмотра внизу карточки партии, в том
-    // числе у задания со статусом «Завершено».
-    if (!editable && block.batchId && batchAwaitingDecision(block.meta)) {
+    // сотрудника. Если все места хранения партии — «По плану», возврат уже
+    // подтверждён автоматически: блок не показываем.
+    if (
+      !editable &&
+      block.batchId &&
+      !blockAllPlanClean(block.rows) &&
+      batchAwaitingDecision(block.meta)
+    ) {
       const quick = createEl('div', 'movement-block-quick');
       quick.append(batchActions(block.meta, block.batchId));
       section.append(quick);
@@ -1549,32 +1575,45 @@
     notifyToast(ok ? 'Ссылка скопирована' : url);
   }
 
-  window.openMovementDrawer = open;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      rowIsPlanClean,
+      rowNeedsAttention,
+      itemNeedsAttention,
+      blockAllPlanClean,
+    };
+  }
 
-  document.addEventListener('DOMContentLoaded', () => {
-    if (!q('movement-drawer')) return;
-    q('movement-drawer-close').addEventListener('click', close);
-    q('movement-drawer-backdrop').addEventListener('click', close);
-    q('movement-start-edit').addEventListener('click', startEdit);
-    q('movement-cancel-edit').addEventListener('click', cancelEdit);
-    q('movement-complete').addEventListener('click', complete);
-    q('movement-recheck').addEventListener('click', recheck);
-    q('movement-focus-toggle').addEventListener('click', toggleFocus);
-    q('movement-copy').addEventListener('click', copyLink);
-    q('movement-email').addEventListener('click', openEmailModal);
-    q('movement-email-close').addEventListener('click', closeEmailModal);
-    q('movement-email-cancel').addEventListener('click', closeEmailModal);
-    q('movement-email-form').addEventListener('submit', sendEmail);
-    q('movement-email-modal').addEventListener('click', (event) => {
-      if (event.target === q('movement-email-modal')) closeEmailModal();
+  if (typeof window !== 'undefined') {
+    window.openMovementDrawer = open;
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => {
+      if (!q('movement-drawer')) return;
+      q('movement-drawer-close').addEventListener('click', close);
+      q('movement-drawer-backdrop').addEventListener('click', close);
+      q('movement-start-edit').addEventListener('click', startEdit);
+      q('movement-cancel-edit').addEventListener('click', cancelEdit);
+      q('movement-complete').addEventListener('click', complete);
+      q('movement-recheck').addEventListener('click', recheck);
+      q('movement-focus-toggle').addEventListener('click', toggleFocus);
+      q('movement-copy').addEventListener('click', copyLink);
+      q('movement-email').addEventListener('click', openEmailModal);
+      q('movement-email-close').addEventListener('click', closeEmailModal);
+      q('movement-email-cancel').addEventListener('click', closeEmailModal);
+      q('movement-email-form').addEventListener('submit', sendEmail);
+      q('movement-email-modal').addEventListener('click', (event) => {
+        if (event.target === q('movement-email-modal')) closeEmailModal();
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        if (!q('movement-email-modal').hidden) {
+          closeEmailModal();
+          return;
+        }
+        if (!q('movement-drawer').hidden) close();
+      });
     });
-    document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      if (!q('movement-email-modal').hidden) {
-        closeEmailModal();
-        return;
-      }
-      if (!q('movement-drawer').hidden) close();
-    });
-  });
+  }
 })();

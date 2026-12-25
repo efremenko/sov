@@ -24,6 +24,7 @@ const {
   loadMovementBatchStats,
   computeMovementBatchStatuses,
   batchReturnableQty,
+  planCleanRow,
   applyMovementBatchStatuses,
   syncMovementBatchCounts,
   applyMovementBatchOverrides,
@@ -2978,6 +2979,15 @@ function bufferItemView(row) {
   const batchIds = Array.isArray(row.batch_ids)
     ? row.batch_ids.map((id) => Number(id))
     : [];
+  const suppliers = (Array.isArray(row.suppliers) ? row.suppliers : []).map(
+    (supplier) => ({
+      ...supplier,
+      plan_clean: planCleanRow(row, supplier),
+    })
+  );
+  const planClean = suppliers.length
+    ? suppliers.every((supplier) => supplier.plan_clean)
+    : planCleanRow(row, null);
   return {
     item_id: row.item_id,
     batch_id: batchIds.length ? batchIds[0] : null,
@@ -3004,7 +3014,8 @@ function bufferItemView(row) {
     ai_note: row.ai_note || null,
     decoded_comment: row.decoded_comment || null,
     requires_manual_check: Boolean(row.requires_manual_check),
-    suppliers: Array.isArray(row.suppliers) ? row.suppliers : [],
+    plan_clean: planClean,
+    suppliers,
   };
 }
 

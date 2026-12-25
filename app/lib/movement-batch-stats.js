@@ -20,6 +20,77 @@ function normalizeBatchIds(raw) {
   return result;
 }
 
+function nullableInt(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isInteger(number) ? number : null;
+}
+
+// Строка «По плану» для автоматического подтверждения возврата: весь план
+// лежит в буфере Б-02, уценки нет, а ИИ подтвердил ровно это количество.
+// Наличие поясняющего ai_note или комментария склада не делает строку
+// проблемной, если проверка ИИ вернула reason = 'none'.
+function lineIsPlanClean(line) {
+  if (!line) return false;
+  const planned = nullableInt(
+    line.planned_qty !== undefined ? line.planned_qty : line.plan_qty
+  );
+  if (planned === null || planned <= 0) return false;
+
+  const bufferRaw =
+    line.fact_buffer_qty !== null && line.fact_buffer_qty !== undefined
+      ? line.fact_buffer_qty
+      : line.actual_qty !== null && line.actual_qty !== undefined
+        ? line.actual_qty
+        : line.warehouse_actual_qty;
+  const buffer = nullableInt(bufferRaw);
+  if (buffer === null || buffer !== planned) return false;
+
+  const markdown =
+    line.fact_markdown_qty === null || line.fact_markdown_qty === undefined
+      ? 0
+      : nullableInt(line.fact_markdown_qty);
+  if (markdown === null || markdown !== 0) return false;
+
+  if (line.verified_qty === null || line.verified_qty === undefined) {
+    return true;
+  }
+  const verified = nullableInt(line.verified_qty);
+  return verified !== null && verified === buffer;
+}
+
+// Чистая строка места хранения/поставщика после проверки ИИ. Признак
+// используется карточкой задания, чтобы не подсвечивать «По плану» и не
+// предлагать повторно подтверждать такую партию.
+function planCleanRow(item, supplier) {
+  if (!item) return false;
+  if (item.discrepancy_reason !== 'none' || item.requires_manual_check) {
+    return false;
+  }
+  if (supplier) {
+    return lineIsPlanClean({
+      planned_qty: supplier.planned_qty,
+      fact_buffer_qty: supplier.fact_buffer_qty,
+      actual_qty: supplier.actual_qty,
+      fact_markdown_qty: supplier.fact_markdown_qty,
+      verified_qty: supplier.verified_qty,
+    });
+  }
+  const suppliers = Array.isArray(item.suppliers) ? item.suppliers : [];
+  if (suppliers.length) {
+    return suppliers.every((entry) => planCleanRow(item, entry));
+  }
+  return lineIsPlanClean({
+    planned_qty:
+      item.planned_qty !== undefined ? item.planned_qty : item.plan_qty,
+    fact_buffer_qty: item.fact_buffer_qty,
+    actual_qty: item.actual_qty,
+    warehouse_actual_qty: item.warehouse_actual_qty,
+    fact_markdown_qty: item.fact_markdown_qty,
+    verified_qty: item.verified_qty,
+  });
+}
+
 // Делит итог по устаревшей строке на несколько партий, чтобы не записать
 // одно и то же количество каждой из них. Для актуальных строк supplier
 // всегда привязана ровно к одной партии, и деление не используется.
@@ -483,6 +554,7 @@ module.exports = {
   loadMovementBatchStats,
   computeMovementBatchStatuses,
   batchReturnableQty,
+  planCleanRow,
   applyMovementBatchStatuses,
   syncMovementBatchCounts,
   applyMovementBatchOverrides,
