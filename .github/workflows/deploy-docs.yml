@@ -1,13 +1,16 @@
 name: Deploy documentation site to production
 
-# Документация системы СОВ собирается VitePress и выгружается в каталог тома Caddy
-# на VPS: docs.tefremenko.ru/sov/. Корневой robots.txt синхронизируется отдельно,
-# чтобы запрет индексации сохранялся и после очистки сервера.
-# Документация LogPulse публикуется из репозитория LogPulse.
+# Документация системы СОВ живёт в этом же репозитории (docs/) и собирается
+# VitePress. Статика выкладывается в общий каталог Caddy на VPS:
+# docs.tefremenko.ru/sov/. Документация LogPulse публикуется из репозитория
+# LogPulse в соседний каталог /logpulse/.
 on:
   push:
     branches:
       - main
+    paths:
+      - 'docs/**'
+      - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
 concurrency:
@@ -27,9 +30,10 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: docs/package-lock.json
 
       - name: Build documentation site
+        working-directory: docs
         run: |
           npm ci
           npm run build
@@ -46,14 +50,14 @@ jobs:
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
 
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@"$SSH_HOST" \
-            "mkdir -p /opt/sov/docs-site/dist/sov"
+            "mkdir -p /opt/infra/docs-site/dist/sov"
 
-          # СОВ -> dist/sov/
+          # СОВ -> /sov/
           rsync -az --delete --exclude '.DS_Store' --chmod=D755,F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            dist/ root@"$SSH_HOST":/opt/sov/docs-site/dist/sov/
+            .vitepress/dist/ root@"$SSH_HOST":/opt/infra/docs-site/dist/sov/
 
           # Корневой robots.txt (запрет индексации для всего домена).
           rsync -az --chmod=F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            dist/robots.txt root@"$SSH_HOST":/opt/sov/docs-site/dist/robots.txt
+            .vitepress/dist/robots.txt root@"$SSH_HOST":/opt/infra/docs-site/dist/robots.txt

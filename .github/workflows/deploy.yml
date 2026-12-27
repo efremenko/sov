@@ -33,15 +33,9 @@ jobs:
           script: |
             set -euo pipefail
 
-            echo "==> 1/5. Обновляю код из origin/main"
+            echo "==> 1/4. Обновляю код из origin/main"
             cd /opt/sov
-            OLD_SHA=$(git rev-parse HEAD)
             git pull origin main
-            NEW_SHA=$(git rev-parse HEAD)
-
-            # Каталог тома Caddy для документации наполняет отдельный репозиторий
-            # docs; гарантируем, что он существует после очистки истории.
-            mkdir -p /opt/sov/docs-site/dist
 
             # Поддерживаем оба варианта Docker Compose: плагин v2 и standalone.
             if docker compose version >/dev/null 2>&1; then
@@ -54,21 +48,24 @@ jobs:
             fi
             COMPOSE_FILE="-f docker-compose.prod.yml"
 
-            echo "==> 2/5. Поднимаю базу данных и жду готовности PostgreSQL"
-            $COMPOSE $COMPOSE_FILE up -d db
+            echo "==> 2/4. Проверяю общий PostgreSQL"
             for i in $(seq 1 30); do
-              if $COMPOSE $COMPOSE_FILE exec -T db pg_isready -U sov -d sov >/dev/null 2>&1; then
+              if docker exec postgres pg_isready -U sov -d sov >/dev/null 2>&1; then
                 break
               fi
               echo "    PostgreSQL ещё не готова ($i/30)…"
               sleep 2
             done
+            if ! docker exec postgres pg_isready -U sov -d sov >/dev/null 2>&1; then
+              echo "Общий PostgreSQL (контейнер postgres) недоступен. Проверьте стек /opt/infra." >&2
+              exit 1
+            fi
 
-            echo "==> 3/5. Применяю SQL-миграции из db/init"
-            $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+            echo "==> 3/4. Применяю SQL-миграции из db/init"
+            docker exec -i postgres psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
               "CREATE TABLE IF NOT EXISTS applied_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
 
-            APPLIED_COUNT=$($COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -tAc \
+            APPLIED_COUNT=$(docker exec -i postgres psql -U sov -d sov -tAc \
               "SELECT count(*) FROM applied_migrations;" | tr -d '[:space:]')
 
             # Первый запуск: помечаем базовые миграции 001–025 как уже применённые,
@@ -79,7 +76,7 @@ jobs:
                 base=$(basename "$f")
                 prefix=${base%%_*}
                 if [ "$((10#$prefix))" -le 25 ]; then
-                  $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+                  docker exec -i postgres psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
                     "INSERT INTO applied_migrations (filename) VALUES ('$base') ON CONFLICT (filename) DO NOTHING;"
                 fi
               done
@@ -93,7 +90,7 @@ jobs:
                 continue
               fi
 
-              already=$($COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -tAc \
+              already=$(docker exec -i postgres psql -U sov -d sov -tAc \
                 "SELECT 1 FROM applied_migrations WHERE filename = '$base';" | tr -d '[:space:]')
               if [ "$already" = "1" ]; then
                 echo "    = $base (уже применена)"
@@ -101,25 +98,17 @@ jobs:
               fi
 
               echo "    + $base"
-              $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 < "$f"
-              $COMPOSE $COMPOSE_FILE exec -T db psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
+              docker exec -i postgres psql -U sov -d sov -v ON_ERROR_STOP=1 < "$f"
+              docker exec -i postgres psql -U sov -d sov -v ON_ERROR_STOP=1 -c \
                 "INSERT INTO applied_migrations (filename) VALUES ('$base') ON CONFLICT (filename) DO NOTHING;"
             done
 
-            echo "==> 4/5. Пересобираю и перезапускаю контейнеры"
+            echo "==> 4/4. Пересобираю и перезапускаю приложение"
+            # Caddy и PostgreSQL в состав СОВ больше не входят: они управляются
+            # отдельным стеком /opt/infra и при деплое СОВ не затрагиваются.
             $COMPOSE $COMPOSE_FILE up -d --build
 
-            # Caddy пересоздаём только при изменении Caddyfile: compose не
-            # отслеживает изменения содержимого bind-mount, а перечитывать
-            # конфиг нужно лишь когда он действительно изменился.
-            if [ "$OLD_SHA" != "$NEW_SHA" ] && git diff --name-only "$OLD_SHA" "$NEW_SHA" -- Caddyfile | grep -q .; then
-              echo "    Caddyfile изменился — пересоздаю Caddy"
-              $COMPOSE $COMPOSE_FILE up -d --force-recreate caddy
-            else
-              echo "    Caddyfile не изменился — Caddy не пересоздаю"
-            fi
-
-            echo "==> 5/5. Чищу неиспользуемые образы"
+            echo "==> Чищу неиспользуемые образы"
             docker image prune -f
 
             echo "==> Деплой завершён успешно"

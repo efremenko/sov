@@ -65,6 +65,7 @@ docker compose ps
 СОВ/
 ├── docker-compose.yml       # PostgreSQL 16 + дашборд
 ├── .env.example             # шаблон настроек
+├── docs/                    # проектная документация (VitePress) для docs.tefremenko.ru/sov/
 ├── app/
 │   ├── server.js            # API дашборда, личного кабинета и портала поставщика
 │   ├── lib/                 # сервисные модули (соглашения, magic link и адаптер ИИ-агента)
@@ -1060,7 +1061,8 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 > GitHub Actions (`.github/workflows/deploy.yml`) при пуше в `main` заходит по
 > SSH в `/opt/sov`, делает `git pull`, накатывает ещё не применённые файлы из
 > `db/init/` (начиная с `026`, с учётом таблицы `applied_migrations`) и
-> пересобирает контейнеры. Базовые миграции `001`–`025` при первом запуске
+> пересобирает контейнер приложения. Общие Caddy и PostgreSQL при этом не
+> затрагиваются. Базовые миграции `001`–`025` при первом запуске
 > помечаются как уже применённые.
 >
 > **Локально/вручную** новые миграции к работающей базе накатываются так
@@ -1072,7 +1074,17 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 Автодеплой настроен через GitHub Actions: `.github/workflows/deploy.yml`
 запускается при пуше в `main` (или вручную — `workflow_dispatch`) и по SSH
 обновляет код в `/opt/sov`, применяет новые SQL-миграции и пересобирает
-контейнеры (`docker-compose.prod.yml`).
+контейнер приложения (`docker-compose.prod.yml`).
+
+Общая инфраструктура сервера — Caddy, PostgreSQL и Docker-сеть `shared` —
+живёт отдельно в `/opt/infra` и не входит в состав этого репозитория.
+Приложение СОВ подключается к ней как к внешним сервисам: PostgreSQL доступен
+по имени `postgres`, а Caddy направляет запросы на `sov-app:3000`.
+
+Документация собирается отдельным workflow `.github/workflows/deploy-docs.yml`
+из каталога `docs/` и публикуется на `docs.tefremenko.ru/sov/` в общий каталог
+статики `/opt/infra/docs-site/dist`. Документация LogPulse публикуется туда же
+из своего репозитория.
 
 В настройках репозитория (Settings → Secrets and variables → Actions) должны
 быть заданы секреты:

@@ -8,9 +8,10 @@ export default withMermaid(
     description:
       'Проектная документация системы СОВ: управление неликвидами и возвратами в ритейле, ИИ-аудит расхождений, формирование СОВ для ЭДО.',
     // Сайт проекта СОВ живёт на подпути /sov/ (корень docs.tefremenko.ru редиректит сюда).
+    // Исходники документации лежат в этом же каталоге (docs/), сборка — в docs/.vitepress/dist.
     base: '/sov/',
-    srcDir: 'docs',
-    outDir: 'dist',
+    srcDir: '.',
+    outDir: '.vitepress/dist',
     cleanUrls: true,
     lastUpdated: false,
     // Строгий запрет индексации: мета-тег на каждой странице.

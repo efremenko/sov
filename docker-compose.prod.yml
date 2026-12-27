@@ -1,37 +1,18 @@
 name: sov
 
-# Продакшн-стек для VPS (Ubuntu, 2 ГБ RAM): PostgreSQL + приложение + Caddy.
-# Запуск: docker-compose -f docker-compose.prod.yml up -d --build
+# Продакшн-стек приложения СОВ на VPS (Ubuntu, 2 ГБ RAM).
+# Общие Caddy, PostgreSQL и Docker-сеть shared живут в отдельном стеке
+# /opt/infra и не пересоздаются при деплое СОВ.
+# Запуск: docker compose -f docker-compose.prod.yml up -d --build
 #
 # Отличия от локального docker-compose.yml:
 #   - используется реальный SMTP (без локального перехватчика);
-#   - БД не публикуется наружу, доступна приложению по внутренней сети;
-#   - HTTPS и выпуск сертификатов Let's Encrypt делает Caddy;
+#   - приложение подключается к общему PostgreSQL в сети shared;
+#   - HTTPS и выпуск сертификатов Let's Encrypt делает общий Caddy;
 #   - PDF соглашений хранятся в именованном томе и переживают пересборку;
 #   - заданы лимиты памяти под 2 ГБ RAM.
 
 services:
-  db:
-    image: postgres:16-alpine
-    container_name: sov-db
-    restart: unless-stopped
-    mem_limit: 512m
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-sov}
-      POSTGRES_USER: ${POSTGRES_USER:-sov}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}
-      TZ: Europe/Moscow
-      PGTZ: Europe/Moscow
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./db/init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-
   app:
     build: ./app
     container_name: sov-app
@@ -39,8 +20,8 @@ services:
     mem_limit: 512m
     environment:
       # Отдельные PG-переменные вместо DATABASE_URL — не ломаются на
-      # спецсимволах в пароле.
-      PGHOST: db
+      # спецсимволах в пароле. postgres — контейнер общего стека /opt/infra.
+      PGHOST: postgres
       PGPORT: 5432
       PGDATABASE: ${POSTGRES_DB:-sov}
       PGUSER: ${POSTGRES_USER:-sov}
@@ -65,9 +46,8 @@ services:
     volumes:
       # Постоянный том для сгенерированных PDF соглашений (СОВ).
       - agreements:/app/storage/agreements
-    depends_on:
-      db:
-        condition: service_healthy
+    networks:
+      - shared
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1"]
       interval: 30s
@@ -75,31 +55,10 @@ services:
       retries: 5
       start_period: 15s
 
-  caddy:
-    image: caddy:2-alpine
-    container_name: sov-caddy
-    restart: unless-stopped
-    mem_limit: 128m
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      APP_DOMAIN: ${APP_DOMAIN:?Задайте APP_DOMAIN в .env}
-      # Домен сайта документации (docs-поддомен); по умолчанию docs.tefremenko.ru.
-      DOCS_DOMAIN: ${DOCS_DOMAIN:-docs.tefremenko.ru}
-      DEMO_BASIC_AUTH_USER: ${DEMO_BASIC_AUTH_USER:-}
-      DEMO_BASIC_AUTH_HASH: ${DEMO_BASIC_AUTH_HASH:-}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      # Статика сайта документации (docs.tefremenko.ru), собирается в CI.
-      - ./docs-site/dist:/srv/docs:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - app
-
 volumes:
-  pgdata:
   agreements:
-  caddy_data:
-  caddy_config:
+
+networks:
+  shared:
+    external: true
+    name: shared

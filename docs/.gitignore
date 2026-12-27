@@ -1,6 +1,5 @@
 node_modules/
-dist/
-**/.vitepress/cache/
-**/.vitepress/dist/
+.vitepress/cache/
+.vitepress/dist/
 .DS_Store
 *.log
