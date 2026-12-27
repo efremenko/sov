@@ -5,6 +5,7 @@ const {
   rowNeedsAttention,
   itemNeedsAttention,
   blockAllPlanClean,
+  shouldShowBatchQuickPanel,
 } = require('../public/movement-drawer');
 
 test('чистая строка «По плану» не подсвечивается даже с комментарием и ai_note', () => {
@@ -52,4 +53,43 @@ test('блок подтверждения скрывается только ес
   assert.equal(blockAllPlanClean([clean, clean]), true);
   assert.equal(blockAllPlanClean([dirty, clean, clean]), false);
   assert.equal(blockAllPlanClean([]), false);
+});
+
+test('панель подтверждения показывается для awaiting_submission без остатка', () => {
+  const clean = { item: { plan_clean: true }, supplier: { plan_clean: true } };
+  const dirty = { item: { plan_clean: false }, supplier: { plan_clean: false } };
+
+  // Историческое задание ПЗ-000004: все строки «По плану», статус ожидает
+  // отправки, но batch_count не сохранён — сотруднику нужно подтвердить остаток.
+  assert.equal(
+    shouldShowBatchQuickPanel([clean, clean], {
+      status: 'awaiting_submission',
+      qty_counted: null,
+    }),
+    true
+  );
+  // Остаток уже подтверждён — панель для чистой партии не нужна.
+  assert.equal(
+    shouldShowBatchQuickPanel([clean, clean], {
+      status: 'awaiting_submission',
+      qty_counted: 4,
+    }),
+    false
+  );
+  // Партия с расхождениями показывает панель независимо от остатка.
+  assert.equal(
+    shouldShowBatchQuickPanel([dirty, clean], {
+      status: 'awaiting_submission',
+      qty_counted: 4,
+    }),
+    true
+  );
+  // По уже обработанной партии решение не предлагаем.
+  assert.equal(
+    shouldShowBatchQuickPanel([clean, clean], {
+      status: 'processing_completed',
+      qty_counted: null,
+    }),
+    false
+  );
 });

@@ -111,7 +111,8 @@ docker compose ps
 │   ├── 036_remove_staff.sql # отказ от справочника staff, фиксированные ФИО
 │   ├── 037_supplier_article_in_views.sql # артикул и штрихкод поставщика в представлениях
 │   ├── 038_return_request_statuses.sql # статусы заявки на возврат (5 значений)
-│   └── 039_buffer_audit_decoded_comment.sql # расшифровка комментария склада от ИИ
+│   ├── 039_buffer_audit_decoded_comment.sql # расшифровка комментария склада от ИИ
+│   └── 040_backfill_awaiting_submission_counts.sql # восстановление batch_count по завершённым заданиям
 └── scripts/
     ├── psql.sh              # вход в psql
     ├── reset.sh             # пересоздание базы с нуля
@@ -1054,7 +1055,7 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 ```
 
 > Init-скрипты выполняются только при создании пустого тома `pgdata`.
-> Изменения в `001_schema.sql`–`039_buffer_audit_decoded_comment.sql` применяются
+> Изменения в `001_schema.sql`–`040_backfill_awaiting_submission_counts.sql` применяются
 > после `reset.sh`.
 >
 > **Продакшн.** Миграции на сервере применяются автоматически при деплое:
@@ -1067,7 +1068,7 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 >
 > **Локально/вручную** новые миграции к работающей базе накатываются так
 > (файлы идемпотентны — повторный запуск безопасен):
-> `docker compose exec -T postgres psql -U sov -d sov < db/init/039_buffer_audit_decoded_comment.sql`
+> `docker compose exec -T postgres psql -U sov -d sov < db/init/040_backfill_awaiting_submission_counts.sql`
 
 ## Деплой на продакшн (Masterhost VPS)
 

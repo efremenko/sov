@@ -585,6 +585,28 @@
     );
   }
 
+  // Партия уже ждёт отправки поставщику, но подтверждённый остаток не сохранён.
+  // Такое встречается в исторических заданиях: статус выставлен, а строки
+  // batch_count нет, поэтому кнопка отправки в кабинете заблокирована.
+  function batchCountMissing(meta) {
+    return (
+      Boolean(meta) &&
+      (meta.qty_counted === null || meta.qty_counted === undefined)
+    );
+  }
+
+  // Панель быстрого подтверждения нужна для партий, ожидающих решения:
+  // либо есть строки, требующие внимания, либо партия уже в awaiting_submission,
+  // но подтверждённого остатка нет. Второй случай нельзя скрывать из-за
+  // plan_clean: иначе сотруднику негде подтвердить количество.
+  function shouldShowBatchQuickPanel(rows, meta) {
+    if (!batchAwaitingDecision(meta)) return false;
+    if (!blockAllPlanClean(rows)) return true;
+    return Boolean(
+      meta && meta.status === 'awaiting_submission' && batchCountMissing(meta)
+    );
+  }
+
   // Строка подсвечивается, если в этом месте хранения факт не сошёлся
   // с планом, оставлен комментарий склада или ИИ-контролёр просит проверить
   // именно эту позицию. Чистая строка «По плану» не подсвечивается даже
@@ -1056,8 +1078,7 @@
     if (
       !editable &&
       block.batchId &&
-      !blockAllPlanClean(block.rows) &&
-      batchAwaitingDecision(block.meta)
+      shouldShowBatchQuickPanel(block.rows, block.meta)
     ) {
       const quick = createEl('div', 'movement-block-quick');
       quick.append(batchActions(block.meta, block.batchId));
@@ -1593,6 +1614,7 @@
       rowNeedsAttention,
       itemNeedsAttention,
       blockAllPlanClean,
+      shouldShowBatchQuickPanel,
     };
   }
 
