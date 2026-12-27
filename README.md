@@ -59,14 +59,11 @@ docker compose ps
 `001_schema.sql`–`012_return_movements.sql`. Контейнеры готовы, когда healthcheck
 переходит в состояние `healthy`.
 
-Письма в демо-режиме перехватывает Mailpit. Его веб-интерфейс открыт на
-**http://localhost:8025** — там видно письмо и PDF-вложение.
-
 ## Структура проекта
 
 ```
 СОВ/
-├── docker-compose.yml       # PostgreSQL 16 + дашборд + Mailpit
+├── docker-compose.yml       # PostgreSQL 16 + дашборд
 ├── .env.example             # шаблон настроек
 ├── app/
 │   ├── server.js            # API дашборда, личного кабинета и портала поставщика
@@ -424,11 +421,9 @@ PDF озаглавлен «ЗАДАНИЕ НА ПЕРЕМЕЩЕНИЕ В БУФ�
 - если SMTP не настроен, отправка недоступна: скачайте задание и прикрепите
   файл к письму вручную. Новое задание при этом не создаётся.
 
-Для локальной проверки почты в `docker-compose.yml` добавлен Mailpit:
-`dashboard` по умолчанию отправляет письма на `mailpit:1025`, а посмотреть
-их можно на **http://localhost:8025**. Для реальной отправки задайте в
-`.env` параметры `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` и
-`SMTP_FROM` (см. `.env.example`).
+Для отправки писем задайте в `.env` параметры `SMTP_HOST`, `SMTP_PORT`,
+`SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` и `SMTP_FROM` (см. `.env.example`).
+Если `SMTP_HOST` пуст, отправка писем отключена.
 
 API кабинета:
 

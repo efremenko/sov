@@ -35,8 +35,8 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-sov_local_password}
       PORT: 3000
       TZ: Europe/Moscow
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
@@ -56,24 +56,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      mailpit:
-        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 5
       start_period: 10s
-
-  mailpit:
-    image: axllent/mailpit:latest
-    container_name: sov-mailpit
-    restart: unless-stopped
-    environment:
-      TZ: Europe/Moscow
-    ports:
-      - "${MAILPIT_SMTP_PORT:-1025}:1025"
-      - "${MAILPIT_UI_PORT:-8025}:8025"
 
 volumes:
   pgdata:
