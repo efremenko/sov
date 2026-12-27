@@ -55,9 +55,9 @@ jobs:
           # СОВ -> /sov/
           rsync -az --delete --exclude '.DS_Store' --chmod=D755,F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            .vitepress/dist/ root@"$SSH_HOST":/opt/infra/docs-site/dist/sov/
+            docs/.vitepress/dist/ root@"$SSH_HOST":/opt/infra/docs-site/dist/sov/
 
           # Корневой robots.txt (запрет индексации для всего домена).
           rsync -az --chmod=F644 \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            .vitepress/dist/robots.txt root@"$SSH_HOST":/opt/infra/docs-site/dist/robots.txt
+            docs/.vitepress/dist/robots.txt root@"$SSH_HOST":/opt/infra/docs-site/dist/robots.txt
