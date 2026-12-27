@@ -76,11 +76,32 @@ test('панель подтверждения показывается для aw
     }),
     false
   );
-  // Партия с расхождениями показывает панель независимо от остатка.
+  // Партия с расхождениями, которую посчитали автоматически, показывает
+  // панель, пока сотрудник не подтвердил количество.
   assert.equal(
     shouldShowBatchQuickPanel([dirty, clean], {
       status: 'awaiting_submission',
       qty_counted: 4,
+      employee_confirmed: false,
+    }),
+    true
+  );
+  // После подтверждения сотрудником панель по партии не показываем снова,
+  // даже если строки с расхождениями остались не «По плану».
+  assert.equal(
+    shouldShowBatchQuickPanel([dirty, clean], {
+      status: 'awaiting_submission',
+      qty_counted: 15,
+      employee_confirmed: true,
+    }),
+    false
+  );
+  // Партия, ожидающая подтверждения, по-прежнему показывает панель.
+  assert.equal(
+    shouldShowBatchQuickPanel([dirty, clean], {
+      status: 'awaiting_confirmation',
+      qty_counted: null,
+      employee_confirmed: false,
     }),
     true
   );

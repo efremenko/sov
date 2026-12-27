@@ -452,13 +452,14 @@ async function syncMovementBatchCounts(
   await queryable.query(
     `INSERT INTO batch_count
        (batch_id, facility_id, qty_counted, qty_buffer, qty_markdown,
-        markdown_reason, counted_by)
+        markdown_reason, counted_by, employee_confirmed)
      SELECT v.batch_id, b.facility_id,
             LEAST(GREATEST(v.qty_counted, 0), b.qty_received),
             LEAST(GREATEST(v.qty_buffer, 0), b.qty_received),
             GREATEST(v.qty_markdown, 0),
             NULLIF(v.markdown_reason, ''),
-            NULLIF($6, '')
+            NULLIF($6, ''),
+            false
      FROM unnest($1::bigint[], $2::int[], $3::int[], $4::int[], $5::text[])
           AS v(batch_id, qty_counted, qty_buffer, qty_markdown, markdown_reason)
      JOIN stock_batch b ON b.id = v.batch_id
@@ -470,6 +471,7 @@ async function syncMovementBatchCounts(
        qty_markdown = EXCLUDED.qty_markdown,
        markdown_reason = EXCLUDED.markdown_reason,
        counted_by = EXCLUDED.counted_by,
+       employee_confirmed = false,
        counted_at = now()`,
     [batchIds, counted, buffer, markdown, reasons, updatedBy || '', facilityId]
   );
@@ -521,9 +523,9 @@ async function applyMovementBatchOverrides(
   await queryable.query(
     `INSERT INTO batch_count
        (batch_id, facility_id, qty_counted, qty_buffer, qty_markdown,
-        markdown_reason, counted_by, comment)
+        markdown_reason, counted_by, employee_confirmed, comment)
      SELECT v.batch_id, b.facility_id, v.qty_counted, v.qty_counted, 0,
-            NULL, NULLIF($3, ''), NULLIF(v.comment, '')
+            NULL, NULLIF($3, ''), true, NULLIF(v.comment, '')
      FROM unnest($1::bigint[], $2::int[], $5::text[])
           AS v(batch_id, qty_counted, comment)
      JOIN stock_batch b ON b.id = v.batch_id
@@ -535,6 +537,7 @@ async function applyMovementBatchOverrides(
        qty_markdown = EXCLUDED.qty_markdown,
        markdown_reason = EXCLUDED.markdown_reason,
        counted_by = EXCLUDED.counted_by,
+       employee_confirmed = true,
        comment = EXCLUDED.comment,
        counted_at = now()`,
     [batchIds, qtys, updatedBy || '', facilityId, comments]

@@ -599,12 +599,16 @@
   // либо есть строки, требующие внимания, либо партия уже в awaiting_submission,
   // но подтверждённого остатка нет. Второй случай нельзя скрывать из-за
   // plan_clean: иначе сотруднику негде подтвердить количество.
+  // Если количество уже подтвердил сотрудник (employee_confirmed), повторно
+  // панель для awaiting_submission не показываем.
   function shouldShowBatchQuickPanel(rows, meta) {
     if (!batchAwaitingDecision(meta)) return false;
-    if (!blockAllPlanClean(rows)) return true;
-    return Boolean(
-      meta && meta.status === 'awaiting_submission' && batchCountMissing(meta)
+    const awaitingSubmission = Boolean(
+      meta && meta.status === 'awaiting_submission'
     );
+    if (awaitingSubmission && meta.employee_confirmed) return false;
+    if (!blockAllPlanClean(rows)) return true;
+    return awaitingSubmission && batchCountMissing(meta);
   }
 
   // Строка подсвечивается, если в этом месте хранения факт не сошёлся

@@ -113,7 +113,8 @@ docker compose ps
 │   ├── 038_return_request_statuses.sql # статусы заявки на возврат (5 значений)
 │   ├── 039_buffer_audit_decoded_comment.sql # расшифровка комментария склада от ИИ
 │   ├── 040_backfill_awaiting_submission_counts.sql # восстановление batch_count по завершённым заданиям
-│   └── 041_return_agreements_completed_status.sql # статус «Обработка завершена» для старых СОВ
+│   ├── 041_return_agreements_completed_status.sql # статус «Обработка завершена» для старых СОВ
+│   └── 042_batch_count_employee_confirmed.sql # признак подтверждения остатка сотрудником
 └── scripts/
     ├── psql.sh              # вход в psql
     ├── reset.sh             # пересоздание базы с нуля
@@ -643,7 +644,9 @@ API кабинета:
 «Оставить по плану» или своё количество; «Принять факт» подставляет
 количество к возврату из Б-02 (при проверке ИИ — подтверждённое значение, но
 не больше факта в буфере и планового остатка). Решение пишется в `batch_count`
-и переводит партию в `awaiting_submission`.
+с признаком `employee_confirmed = true` и переводит партию в
+`awaiting_submission`. Для таких партий блок быстрого подтверждения повторно
+не показывается, даже если отдельные строки остались с расхождениями.
 
 Справочник сотрудников `staff` удалён (миграция `036`). ФИО фиксированы:
 в кабинете — Иванов И.И., исполнитель задания — Сидоров С.С., сотрудник
@@ -1056,7 +1059,7 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 ```
 
 > Init-скрипты выполняются только при создании пустого тома `pgdata`.
-> Изменения в `001_schema.sql`–`041_return_agreements_completed_status.sql` применяются
+> Изменения в `001_schema.sql`–`042_batch_count_employee_confirmed.sql` применяются
 > после `reset.sh`.
 >
 > **Продакшн.** Миграции на сервере применяются автоматически при деплое:
@@ -1069,7 +1072,7 @@ docker compose exec -T postgres psql -U sov -d sov < backup.sql
 >
 > **Локально/вручную** новые миграции к работающей базе накатываются так
 > (файлы идемпотентны — повторный запуск безопасен):
-> `docker compose exec -T postgres psql -U sov -d sov < db/init/041_return_agreements_completed_status.sql`
+> `docker compose exec -T postgres psql -U sov -d sov < db/init/042_batch_count_employee_confirmed.sql`
 
 ## Деплой на продакшн (Masterhost VPS)
 

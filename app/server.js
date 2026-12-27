@@ -822,12 +822,14 @@ app.put('/api/cabinet/items/:batchId/remainder', async (req, res, next) => {
     const employeeName = cabinetEmployeeName(req.body);
 
     const { rows: saved } = await pool.query(
-      `INSERT INTO batch_count (batch_id, facility_id, qty_counted, counted_by)
-       VALUES ($1, $2, $3, NULLIF($4, ''))
+      `INSERT INTO batch_count
+         (batch_id, facility_id, qty_counted, counted_by, employee_confirmed)
+       VALUES ($1, $2, $3, NULLIF($4, ''), true)
        ON CONFLICT (batch_id) DO UPDATE SET
          facility_id = EXCLUDED.facility_id,
          qty_counted = EXCLUDED.qty_counted,
          counted_by = EXCLUDED.counted_by,
+         employee_confirmed = true,
          counted_at = now()
        RETURNING batch_id, qty_counted, counted_at`,
       [batchId, facilityId, qty, employeeName]
@@ -938,13 +940,15 @@ app.post('/api/cabinet/remainders', async (req, res, next) => {
       }
 
       const result = await client.query(
-        `INSERT INTO batch_count (batch_id, facility_id, qty_counted, counted_by)
-         SELECT v.batch_id, $2, v.qty_counted, NULLIF($3, '')
+        `INSERT INTO batch_count
+           (batch_id, facility_id, qty_counted, counted_by, employee_confirmed)
+         SELECT v.batch_id, $2, v.qty_counted, NULLIF($3, ''), true
          FROM unnest($1::bigint[], $4::int[]) AS v(batch_id, qty_counted)
          ON CONFLICT (batch_id) DO UPDATE SET
            facility_id = EXCLUDED.facility_id,
            qty_counted = EXCLUDED.qty_counted,
            counted_by = EXCLUDED.counted_by,
+           employee_confirmed = true,
            counted_at = now()
          RETURNING batch_id, qty_counted, counted_at`,
         [ids, facilityId, employeeName, items.map((item) => item.qty)]
@@ -3326,7 +3330,7 @@ async function loadMovementForCard(movementId) {
   if (batchIds.length) {
     const { rows: batchRows } = await pool.query(
       `SELECT b.id, b.qty_received, b.qty_available,
-              bs.status, bc.qty_counted
+              bs.status, bc.qty_counted, bc.employee_confirmed
        FROM stock_batch b
        LEFT JOIN batch_status bs ON bs.batch_id = b.id
        LEFT JOIN batch_count bc ON bc.batch_id = b.id
@@ -3344,6 +3348,7 @@ async function loadMovementForCard(movementId) {
         qty_available: Number(row.qty_available) || 0,
         qty_counted:
           row.qty_counted === null ? null : Number(row.qty_counted),
+        employee_confirmed: Boolean(row.employee_confirmed),
         total_planned_qty: stat ? stat.totalPlannedQty : 0,
         total_actual_qty: stat ? stat.totalActualQty : 0,
         total_verified_qty: stat ? stat.totalVerifiedQty : 0,
@@ -3880,7 +3885,7 @@ app.post('/api/cabinet/movements/:id/complete', async (req, res, next) => {
         await applyMovementBatchOverrides(
           client,
           movement.facility_id,
-          updatedBy,
+          cabinetEmployeeName(body),
           overrides,
           stats
         );
@@ -4005,13 +4010,15 @@ app.post(
 
         await client.query(
           `INSERT INTO batch_count
-             (batch_id, facility_id, qty_counted, qty_buffer, counted_by, comment)
-           VALUES ($1, $2, $3, $3, $4, NULLIF($5, ''))
+             (batch_id, facility_id, qty_counted, qty_buffer, counted_by,
+              employee_confirmed, comment)
+           VALUES ($1, $2, $3, $3, $4, true, NULLIF($5, ''))
            ON CONFLICT (batch_id) DO UPDATE SET
              facility_id = EXCLUDED.facility_id,
              qty_counted = EXCLUDED.qty_counted,
              qty_buffer = EXCLUDED.qty_buffer,
              counted_by = EXCLUDED.counted_by,
+             employee_confirmed = true,
              comment = EXCLUDED.comment,
              counted_at = now()`,
           [batchId, movement.facility_id, qtyCounted, updatedBy, comment]
